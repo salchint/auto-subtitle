@@ -15,6 +15,19 @@ pip install .                    # or `pip install -e .` to work on the code
 
 This installs Whisper and PyTorch, which is a large download (several GB with GPU support). Whisper uses an NVIDIA GPU automatically if one is available, and downloads each model to `~/.cache/whisper` the first time it is used. Activate the virtual environment again (`source .venv/bin/activate`) in each new terminal before running `auto_subtitle`.
 
+### Without an NVIDIA graphics card
+
+`auto_subtitle` also runs on the CPU, only slower; no settings need to be changed. On Linux, the normal installation downloads large NVIDIA libraries that are useless on such a computer. To avoid that, install the CPU-only version of PyTorch first, inside the activated virtual environment (about 2 GB on disk instead of 5-6 GB):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install .
+```
+
+If transcription is too slow or the computer runs out of memory, use a smaller model (`--model base` or `--model tiny`). `--preset veryfast` speeds up burning in the subtitles.
+
+### ffmpeg and font
+
 You'll also need to install [`ffmpeg`](https://ffmpeg.org/), which is available from most package managers:
 
 ```bash
