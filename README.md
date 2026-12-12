@@ -1,6 +1,6 @@
 # Automatic subtitles in your videos
 
-This repository uses `ffmpeg` and [OpenAI's Whisper](https://openai.com/blog/whisper) to automatically generate and overlay subtitles on any video.
+This repository uses `ffmpeg` and [OpenAI's Whisper](https://openai.com/blog/whisper) (through [faster-whisper](https://github.com/SYSTRAN/faster-whisper)) to automatically generate and overlay subtitles on any video.
 
 ## Installation
 
@@ -13,18 +13,17 @@ source .venv/bin/activate        # on Windows: .venv\Scripts\activate
 pip install .                    # or `pip install -e .` to work on the code
 ```
 
-This installs Whisper and PyTorch, which is a large download (several GB with GPU support). Whisper uses an NVIDIA GPU automatically if one is available, and downloads each model to `~/.cache/whisper` the first time it is used. Activate the virtual environment again (`source .venv/bin/activate`) in each new terminal before running `auto_subtitle`.
+This needs about 400 MB of disk space. Each speech model is downloaded from Hugging Face to `~/.cache/huggingface` the first time it is used; after that, no internet connection is needed. Activate the virtual environment again (`source .venv/bin/activate`) in each new terminal before running `auto_subtitle`.
 
-### Without an NVIDIA graphics card
+### With an NVIDIA graphics card (optional)
 
-`auto_subtitle` also runs on the CPU, only slower; no settings need to be changed. On Linux, the normal installation downloads large NVIDIA libraries that are useless on such a computer. To avoid that, install the CPU-only version of PyTorch first, inside the activated virtual environment (about 2 GB on disk instead of 5-6 GB):
+Without further steps, speech recognition runs on the CPU. To use an NVIDIA graphics card on Linux, install the `gpu` extra instead, which adds about 1 GB:
 
 ```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install .
+pip install ".[gpu]"
 ```
 
-If transcription is too slow or the computer runs out of memory, use a smaller model (`--model base` or `--model tiny`). `--preset veryfast` speeds up burning in the subtitles.
+The graphics card is then used automatically. If it can't be used, `auto_subtitle` says so and continues on the CPU.
 
 ### ffmpeg and font
 
@@ -53,11 +52,11 @@ The following command will generate a `subtitled/video.mp4` file contained the i
 
     auto_subtitle /path/to/video.mp4 -o subtitled/
 
-The default setting (which selects the `small` model) works well for transcribing English. You can optionally use a bigger model for better results (especially with other languages). The available models are `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large`.
+The default model, `turbo`, is nearly as accurate as `large` but much faster, and needs about 2 GB of memory. If the computer is too slow or runs out of memory, choose a smaller model, which makes more mistakes. The available models are `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large` and `turbo`.
 
-    auto_subtitle /path/to/video.mp4 --model medium
+    auto_subtitle /path/to/video.mp4 --model small
 
-Adding `--task translate` will translate the subtitles into English:
+Adding `--task translate` will translate the subtitles into English. `turbo` can't translate, so `medium` is used instead unless you choose another model:
 
     auto_subtitle /path/to/video.mp4 --task translate
 

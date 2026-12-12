@@ -7,9 +7,14 @@ setup(
     py_modules=["auto_subtitle"],
     author="Miguel Piedrafita",
     install_requires=[
-        'openai-whisper',
+        'faster-whisper',
         'ffmpeg-python',
+        'numpy',
     ],
+    extras_require={
+        # NVIDIA's library for running Whisper on the graphics card
+        'gpu': ['nvidia-cublas-cu12'],
+    },
     description="Automatically generate and embed subtitles into your videos",
     entry_points={
         'console_scripts': ['auto_subtitle=auto_subtitle.cli:main'],
