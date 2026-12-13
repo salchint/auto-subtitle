@@ -1,6 +1,8 @@
 # Automatic subtitles in your videos
 
-This repository uses `ffmpeg` and [OpenAI's Whisper](https://openai.com/blog/whisper) (through [faster-whisper](https://github.com/SYSTRAN/faster-whisper)) to automatically generate and overlay subtitles on any video.
+Recognises the speech in a video and burns it into the picture as subtitles, with a choice of fonts, colours and word-by-word animations. It can be used on the command line or through a simple window.
+
+Speech recognition runs on your own computer, using [faster-whisper](https://github.com/SYSTRAN/faster-whisper): a fast reimplementation of the Whisper speech recognition models that OpenAI published, built on [CTranslate2](https://github.com/OpenNMT/CTranslate2). It doesn't need PyTorch, an OpenAI account or an internet connection (except to download a model once), and works well without a graphics card. Subtitles are drawn into the video with [`ffmpeg`](https://ffmpeg.org/).
 
 ## Installation
 
@@ -13,7 +15,7 @@ source .venv/bin/activate        # on Windows: .venv\Scripts\activate
 pip install .                    # or `pip install -e .` to work on the code
 ```
 
-This needs about 400 MB of disk space. Each speech model is downloaded from Hugging Face to `~/.cache/huggingface` the first time it is used; after that, no internet connection is needed. Activate the virtual environment again (`source .venv/bin/activate`) in each new terminal before running `auto_subtitle`.
+This needs about 400 MB of disk space. Each speech model is downloaded from Hugging Face (converted to the CTranslate2 format) to `~/.cache/huggingface` the first time it is used; after that, no internet connection is needed. Activate the virtual environment again (`source .venv/bin/activate`) in each new terminal before running `auto_subtitle`.
 
 ### With an NVIDIA graphics card (optional)
 
@@ -68,11 +70,11 @@ packaging/build-deb.sh     # needs uv and dpkg-deb; writes dist/auto-subtitle_<v
 
 ## Usage on the command line
 
-The following command will generate a `subtitled/video.mp4` file contained the input video with overlayed subtitles.
+The following command writes `subtitled/video.mp4`, a copy of the video with the subtitles drawn in.
 
     auto_subtitle /path/to/video.mp4 -o subtitled/
 
-The default model, `turbo`, is nearly as accurate as `large` but much faster, and needs about 2 GB of memory. If the computer is too slow or runs out of memory, choose a smaller model, which makes more mistakes. The available models are `tiny`, `tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`, `medium.en`, `large` and `turbo`.
+The default model, `turbo`, is nearly as accurate as `large` but much faster, and needs about 2 GB of memory. If the computer is too slow or runs out of memory, choose a smaller model, which makes more mistakes. The available models are `tiny`, `base`, `small`, `medium`, `large` (`large-v3`; also `large-v1` and `large-v2`) and `turbo` (`large-v3-turbo`); the `.en` variants of the four smallest only understand English. Without a graphics card, `small` is about three times faster than `turbo`.
 
     auto_subtitle /path/to/video.mp4 --model small
 
@@ -84,7 +86,7 @@ Adding `--task translate` will translate the subtitles into English. `turbo` can
 
 Smaller models often misspell names and special terms. Two options help:
 
-- `--initial_prompt` – a short text that hints Whisper at the names, terms and spelling to expect. By default it applies throughout the video (`--carry_initial_prompt true`); keep it short and natural, as Whisper may otherwise echo it during silence.
+- `--initial_prompt` – a short text that hints the speech recognition at the names, terms and spelling to expect. By default it applies throughout the video (`--carry_initial_prompt true`); keep it short and natural, as it may otherwise turn up in the subtitles during silence.
 
       auto_subtitle video.mp4 --initial_prompt "Outbreak Costa Rica. Surf, Tamarindo, Nosara, pura vida."
 
@@ -107,7 +109,7 @@ By default, subtitles are rendered in the `Patrick Hand` font in dark navy blue 
 - `--background_colour` / `--background_color` – colour of the box behind the text, same format
 - `--position` – one of `bottom`, `top`, `center`, `left`, `right`, `bottom-left`, `bottom-right`, `top-left`, `top-right`
 - `--max_lines` – maximum number of lines shown at once (default `1`)
-- `--max_line_width` – maximum characters per line (default `42`). Longer passages are split into several short subtitles, timed using Whisper's word timestamps. `0` keeps Whisper's original segments.
+- `--max_line_width` – maximum characters per line (default `42`). Longer passages are split into several short subtitles, timed by the moment each word is spoken. `0` keeps the speech recognition's original, often long segments.
 - `--animation` – word-by-word animation (default `none`):
   - `karaoke` – the whole line is visible and the word being spoken is coloured in the highlight colour
   - `pop` – each word pops in (grows, overshoots slightly and settles) at the moment it is spoken
