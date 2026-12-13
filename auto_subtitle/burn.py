@@ -12,6 +12,9 @@ PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast",
            "medium", "slow", "slower", "veryslow"]
 # Audio codecs that can be copied into an .mp4 without re-encoding
 MP4_AUDIO_CODECS = {"aac", "mp3", "ac3", "eac3", "alac", "opus", "flac"}
+# Fonts that come with this program and can be used without installing them
+FONTS = os.path.join(os.path.dirname(__file__), "fonts")
+DEFAULT_FONT = "Patrick Hand"
 
 
 def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
@@ -48,7 +51,7 @@ def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264
     if video_codec == "libx265":
         output_args["tag:v"] = "hvc1"  # needed for H.265 playback on Apple devices
 
-    streams = [video.filter("subtitles", subtitles, **options)]
+    streams = [video.filter("subtitles", subtitles, fontsdir=FONTS, **options)]
     audio_codecs = [s["codec_name"] for s in ffmpeg.probe(path)["streams"]
                     if s["codec_type"] == "audio"]
     if audio_codecs:
@@ -68,7 +71,7 @@ def preview(path: str, time: float, subtitles: str = None, height: int = 720):
     if subtitles:
         # seeking restarts the clock at 0, but the subtitles need the real time
         frame = (frame.filter("setpts", f"PTS-STARTPTS+{time:.3f}/TB")
-                 .filter("subtitles", subtitles).filter("setpts", "PTS-STARTPTS"))
+                 .filter("subtitles", subtitles, fontsdir=FONTS).filter("setpts", "PTS-STARTPTS"))
     return frame.filter("scale", -2, height).output(
         "pipe:", format="image2pipe", vcodec="png", vframes=1)
 

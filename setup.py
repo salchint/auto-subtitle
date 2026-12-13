@@ -22,4 +22,5 @@ setup(
         'gui_scripts': ['auto_subtitle_gui=auto_subtitle.gui:main [gui]'],
     },
     include_package_data=True,
+    package_data={'auto_subtitle': ['fonts/*']},
 )

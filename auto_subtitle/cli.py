@@ -3,7 +3,7 @@ import argparse
 import warnings
 import tempfile
 from .utils import filename, str2bool, write_srt, split_segments, hex2ass, LANGUAGES, POSITIONS
-from .burn import burn_in, VIDEO_CODECS, PRESETS
+from .burn import burn_in, DEFAULT_FONT, VIDEO_CODECS, PRESETS
 from .corrections import load_replacements, apply_replacements
 from .transcribe import MODELS, extract_audio, load_model, model_for_task, transcribe
 
@@ -40,8 +40,9 @@ def main():
                           help="file of corrections applied before burning in, one 'wrong = right' per line")
 
     style = parser.add_argument_group("subtitle style")
-    style.add_argument("--font", type=str, default="Aerolite",
-                       help="name of an installed font to render the subtitles with")
+    style.add_argument("--font", type=str, default=DEFAULT_FONT,
+                       help="name of an installed font to render the subtitles with "
+                            "(Patrick Hand comes with this program)")
     style.add_argument("--font_size", type=int, default=18,
                        help="font size (relative to a 288px-high canvas, scaled to the video)")
     style.add_argument("--font_colour", "--font_color", type=hex2ass, default="#1B2A4A",

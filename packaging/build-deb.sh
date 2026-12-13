@@ -42,7 +42,7 @@ uv pip install --python "$app/bin/python3" --link-mode copy --no-deps --require-
     -r "$here/requirements.txt"
 site=$app/lib/python3.13/site-packages
 mkdir "$site/auto_subtitle"
-cp "$repo"/auto_subtitle/*.py "$site/auto_subtitle/"
+cp -r "$repo"/auto_subtitle/*.py "$repo"/auto_subtitle/fonts "$site/auto_subtitle/"
 
 # Leave out what is not needed; of Qt, keep only what a plain window uses
 (
@@ -82,7 +82,11 @@ for program in auto_subtitle:cli auto_subtitle_gui:gui; do
 done
 cp "$here/auto-subtitle.desktop" "$root/usr/share/applications/"
 cp "$here/auto-subtitle.svg" "$root/usr/share/icons/hicolor/scalable/apps/"
-cp "$repo/LICENSE" "$root/usr/share/doc/auto-subtitle/copyright"
+{
+    cat "$repo/LICENSE"
+    printf '\n\nThe font Patrick Hand (usr/lib/auto-subtitle/lib/python3.13/site-packages/auto_subtitle/fonts):\n\n'
+    cat "$repo/auto_subtitle/fonts/PatrickHand-OFL.txt"
+} > "$root/usr/share/doc/auto-subtitle/copyright"
 
 cat > "$root/DEBIAN/control" <<END
 Package: auto-subtitle

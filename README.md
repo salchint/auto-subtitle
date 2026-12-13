@@ -44,7 +44,7 @@ Burning in subtitles needs an `ffmpeg` built with `libass`. Check that this prin
 
     ffmpeg -hide_banner -filters | grep subtitles
 
-The default subtitle font is Aerolite. Install it on your system, or choose another installed font with `--font`; if the font isn't found, a fallback font is used without warning.
+The default subtitle font is [Patrick Hand](https://fonts.google.com/specimen/Patrick+Hand) by Patrick Wagesreiter, which comes with this program (SIL Open Font License, see `auto_subtitle/fonts`). Choose another installed font with `--font`; if the font isn't found, a fallback font is used without warning.
 
 ## Graphical interface
 
@@ -99,7 +99,7 @@ Smaller models often misspell names and special terms. Two options help:
 
 ### Subtitle style
 
-By default, subtitles are rendered in the `Aerolite` font in dark navy blue (`#1B2A4A`) on a slightly transparent warm gold box (`#F2C14ECC`, 80% opacity) at the bottom of the video. You can change this with:
+By default, subtitles are rendered in the `Patrick Hand` font in dark navy blue (`#1B2A4A`) on a slightly transparent warm gold box (`#F2C14ECC`, 80% opacity) at the bottom of the video. You can change this with:
 
 - `--font` – name of any installed font (e.g. `"DejaVu Sans"`)
 - `--font_size` – font size, relative to a 288px-high canvas and scaled to the video (default `18`)

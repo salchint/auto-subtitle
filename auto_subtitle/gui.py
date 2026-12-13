@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from .burn import encode, preview, save_ass, video_size
+from .burn import DEFAULT_FONT, FONTS, encode, preview, save_ass, video_size
 from .translations import (
     INTERFACE_LANGUAGES, interface_language, language_name, set_interface_language, tr)
 from .utils import LANGUAGES, POSITIONS, filename, hex2ass, retype_cue, split_segments
@@ -396,9 +396,13 @@ class Window(QWidget):
         for widget in (QLabel(tr("See-through")), self.opacity, QLabel(tr("Solid")), self.opacity_text):
             opacity.addWidget(widget)
 
+        # the fonts that come with the program, for the subtitles only
+        for name in sorted(os.listdir(FONTS)):
+            if name.endswith((".ttf", ".otf")):
+                QFontDatabase.addApplicationFont(os.path.join(FONTS, name))
         self.font_box = QFontComboBox()
         families = QFontDatabase.families()
-        wanted = stored("font", "Aerolite")
+        wanted = stored("font", DEFAULT_FONT)
         self.font_box.setCurrentFont(QFont(wanted if wanted in families else QFontInfo(self.font()).family()))
         self.text_colour = ColourButton(tr("Text colour"))
         self.box_colour = ColourButton(tr("Background colour"))
