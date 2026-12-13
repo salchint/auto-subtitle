@@ -4,20 +4,30 @@ import glob
 import os
 
 import ctranslate2
+import faster_whisper.utils
 import ffmpeg
 import numpy as np
 from faster_whisper import WhisperModel
 from faster_whisper.utils import available_models, download_model
+from tqdm.auto import tqdm
 
 SAMPLE_RATE = 16_000
 # The distilled variants only understand English, so they are not offered
 MODELS = [name for name in available_models() if not name.startswith("distil")]
 
 
-def load_model(name: str) -> WhisperModel:
+def model_for_task(name: str, task: str) -> str:
+    if task == "translate" and name in ("turbo", "large-v3-turbo"):
+        print(f"The '{name}' model can't translate, using 'medium' instead.")
+        return "medium"
+    return name
+
+
+def load_model(name: str, on_download: callable = None) -> WhisperModel:
     """Load a Whisper model on the GPU if there is a usable one, else on the CPU.
-    The model is downloaded the first time it is used."""
-    path = _model_path(name)
+    The model is downloaded the first time it is used; on_download is then
+    called with the downloaded fraction."""
+    path = _model_path(name, on_download)
     if ctranslate2.get_cuda_device_count() > 0:
         try:
             _load_cuda_libraries()
@@ -40,19 +50,22 @@ def extract_audio(path: str) -> np.ndarray:
 def transcribe(model: WhisperModel, audio: np.ndarray, task: str = "transcribe",
                language: str = None, initial_prompt: str = None,
                carry_initial_prompt: bool = True, word_timestamps: bool = True,
-               verbose: bool = False) -> list:
-    """Return segments as dicts with start, end, text and (optionally) words."""
+               verbose: bool = False, on_progress: callable = None) -> list:
+    """Return segments as dicts with start, end, text and (optionally) words.
+    on_progress replaces the progress bar and is called with the fraction done."""
     # hotwords are added to the prompt of every 30-second window, whereas
     # initial_prompt only influences the beginning
     hint = {"hotwords" if carry_initial_prompt else "initial_prompt": initial_prompt}
     found, _ = model.transcribe(
         audio, task=task, language=language, word_timestamps=word_timestamps,
-        log_progress=not verbose, **hint)
+        log_progress=not verbose and not on_progress, **hint)
 
     segments = []
     for segment in found:  # the recognition happens while iterating
         if verbose:
             print(f"[{segment.start:.2f} --> {segment.end:.2f}] {segment.text}")
+        if on_progress:
+            on_progress(min(segment.end * SAMPLE_RATE / len(audio), 1))
         segments.append({
             "start": segment.start, "end": segment.end, "text": segment.text,
             "words": [{"word": w.word, "start": w.start, "end": w.end,
@@ -61,7 +74,7 @@ def transcribe(model: WhisperModel, audio: np.ndarray, task: str = "transcribe",
     return segments
 
 
-def _model_path(name: str) -> str:
+def _model_path(name: str, on_download: callable = None) -> str:
     # look on disk first, so that no internet connection is needed (or used)
     # once a model has been downloaded
     try:
@@ -71,6 +84,20 @@ def _model_path(name: str) -> str:
     except FileNotFoundError:
         pass
     print(f"Downloading the '{name}' model. This is only necessary once.")
+    if on_download:
+        class Progress(tqdm):
+            def display(self, *args, **kwargs):
+                pass  # don't draw a progress bar in the terminal
+
+            def update(self, n=1):
+                super().update(n)
+                # neither the bar that counts files, nor before the size of the
+                # model itself is known
+                if self.unit == "B" and (self.total or 0) > 1_000_000:
+                    on_download(min(self.n / self.total, 1))
+
+        # download_model has no parameter for this
+        faster_whisper.utils.disabled_tqdm = Progress
     return download_model(name)
 
 

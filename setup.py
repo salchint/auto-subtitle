@@ -14,10 +14,12 @@ setup(
     extras_require={
         # NVIDIA's library for running Whisper on the graphics card
         'gpu': ['nvidia-cublas-cu12'],
+        'gui': ['PySide6-Essentials'],
     },
     description="Automatically generate and embed subtitles into your videos",
     entry_points={
         'console_scripts': ['auto_subtitle=auto_subtitle.cli:main'],
+        'gui_scripts': ['auto_subtitle_gui=auto_subtitle.gui:main [gui]'],
     },
     include_package_data=True,
 )

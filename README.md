@@ -46,7 +46,19 @@ Burning in subtitles needs an `ffmpeg` built with `libass`. Check that this prin
 
 The default subtitle font is Aerolite. Install it on your system, or choose another installed font with `--font`; if the font isn't found, a fallback font is used without warning.
 
-## Usage
+## Graphical interface
+
+If you prefer a window to the command line, install the `gui` extra and start `auto_subtitle_gui`:
+
+```bash
+pip install ".[gui]"             # or ".[gpu,gui]" with an NVIDIA graphics card
+sudo apt install libxcb-cursor0  # on Ubuntu and its variants
+auto_subtitle_gui
+```
+
+It leads through three steps: choose a video, check and correct the text, and pick a look. The preview shows exactly how the subtitles will appear in your video.
+
+## Usage on the command line
 
 The following command will generate a `subtitled/video.mp4` file contained the input video with overlayed subtitles.
 

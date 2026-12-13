@@ -18,18 +18,27 @@ def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
             animation: str = "none", video_codec: str = "libx264", crf: int = None,
             preset: str = "medium"):
     """Write a copy of the video at `path` with the subtitles drawn into it."""
-    video = ffmpeg.input(path)
-
     if animation == "none":
-        subtitled = video.filter('subtitles', srt_path, force_style=force_style(style))
+        subtitles, options = srt_path, {"force_style": force_style(style)}
     else:
         # animations need per-word styling, which only the ASS format offers
-        ass_path = os.path.splitext(srt_path)[0] + ".ass"
-        width, height = video_size(path)
-        with open(ass_path, "w", encoding="utf-8") as ass:
-            write_ass(cues, ass, style, width, height, animation)
-        subtitled = video.filter('subtitles', ass_path)
+        subtitles, options = os.path.splitext(srt_path)[0] + ".ass", {}
+        save_ass(path, cues, subtitles, style, animation)
+    encode(path, subtitles, out_path, video_codec, crf, preset, **options).run(
+        quiet=True, overwrite_output=True)
 
+
+def save_ass(path: str, cues: list, ass_path: str, style: dict, animation: str):
+    """Write the cues as an ASS file that fits the video at `path`."""
+    width, height = video_size(path)
+    with open(ass_path, "w", encoding="utf-8") as ass:
+        write_ass(cues, ass, style, width, height, animation)
+
+
+def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264",
+           crf: int = None, preset: str = "medium", **options):
+    """The ffmpeg command that draws a subtitle file into a video (not yet run)."""
+    video = ffmpeg.input(path)
     output_args = {
         "vcodec": video_codec, "preset": preset,
         "crf": VIDEO_CODECS[video_codec] if crf is None else crf,
@@ -39,7 +48,7 @@ def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
     if video_codec == "libx265":
         output_args["tag:v"] = "hvc1"  # needed for H.265 playback on Apple devices
 
-    streams = [subtitled]
+    streams = [video.filter("subtitles", subtitles, **options)]
     audio_codecs = [s["codec_name"] for s in ffmpeg.probe(path)["streams"]
                     if s["codec_type"] == "audio"]
     if audio_codecs:
@@ -50,8 +59,18 @@ def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
             # e.g. PCM or Vorbis audio can't go into an .mp4 as-is
             output_args.update(acodec="aac", audio_bitrate="192k")
 
-    ffmpeg.output(*streams, out_path, **output_args).run(
-        quiet=True, overwrite_output=True)
+    return ffmpeg.output(*streams, out_path, **output_args)
+
+
+def preview(path: str, time: float, subtitles: str = None, height: int = 720):
+    """The ffmpeg command that prints one frame as PNG (not yet run)."""
+    frame = ffmpeg.input(path, ss=time)
+    if subtitles:
+        # seeking restarts the clock at 0, but the subtitles need the real time
+        frame = (frame.filter("setpts", f"PTS-STARTPTS+{time:.3f}/TB")
+                 .filter("subtitles", subtitles).filter("setpts", "PTS-STARTPTS"))
+    return frame.filter("scale", -2, height).output(
+        "pipe:", format="image2pipe", vcodec="png", vframes=1)
 
 
 def force_style(style: dict) -> str:

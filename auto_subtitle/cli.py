@@ -2,10 +2,10 @@ import os
 import argparse
 import warnings
 import tempfile
-from .utils import filename, str2bool, write_srt, split_segments, hex2ass, POSITIONS
+from .utils import filename, str2bool, write_srt, split_segments, hex2ass, LANGUAGES, POSITIONS
 from .burn import burn_in, VIDEO_CODECS, PRESETS
 from .corrections import load_replacements, apply_replacements
-from .transcribe import MODELS, extract_audio, load_model, transcribe
+from .transcribe import MODELS, extract_audio, load_model, model_for_task, transcribe
 
 
 def main():
@@ -26,7 +26,7 @@ def main():
 
     parser.add_argument("--task", type=str, default="transcribe", choices=[
                         "transcribe", "translate"], help="whether to perform X->X speech recognition ('transcribe') or X->English translation ('translate')")
-    parser.add_argument("--language", type=str, default="auto", choices=["auto","af","am","ar","as","az","ba","be","bg","bn","bo","br","bs","ca","cs","cy","da","de","el","en","es","et","eu","fa","fi","fo","fr","gl","gu","ha","haw","he","hi","hr","ht","hu","hy","id","is","it","ja","jw","ka","kk","km","kn","ko","la","lb","ln","lo","lt","lv","mg","mi","mk","ml","mn","mr","ms","mt","my","ne","nl","nn","no","oc","pa","pl","ps","pt","ro","ru","sa","sd","si","sk","sl","sn","so","sq","sr","su","sv","sw","ta","te","tg","th","tk","tl","tr","tt","uk","ur","uz","vi","yi","yo","zh"], 
+    parser.add_argument("--language", type=str, default="auto", choices=["auto", *LANGUAGES],
     help="What is the origin language of the video? If unset, it is detected automatically.")
 
     accuracy = parser.add_argument_group("transcription accuracy")
@@ -100,9 +100,7 @@ def main():
 
     os.makedirs(output_dir, exist_ok=True)
 
-    if args["task"] == "translate" and model_name in ("turbo", "large-v3-turbo"):
-        print(f"The '{model_name}' model can't translate, using 'medium' instead.")
-        model_name = "medium"
+    model_name = model_for_task(model_name, args["task"])
 
     if model_name.endswith(".en"):
         warnings.warn(

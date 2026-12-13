@@ -95,6 +95,41 @@ def split_segments(segments: Iterator[dict], max_lines: int, max_line_width: int
     return cues
 
 
+def retype_cue(cue: dict, text: str) -> dict:
+    """Give a single-line cue a corrected text. Unchanged words at both ends
+    keep their timing; the rest share the time of the words they replace."""
+    old = [word for line in cue.get("lines") or [] for word in line]
+    new = text.split()
+    cue = {**cue, "text": " ".join(new)}
+    if not old or not new:
+        return {**cue, "lines": []}
+
+    head = 0
+    while head < min(len(old), len(new)) and old[head]["word"] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(old), len(new)) - head and old[-1 - tail]["word"] == new[-1 - tail]:
+        tail += 1
+    if head + tail == len(old) and len(new) > len(old):
+        # words were only added: let them share the time of a neighbour
+        if head:
+            head -= 1
+        else:
+            tail -= 1
+
+    replaced, typed = old[head:len(old) - tail], new[head:len(new) - tail]
+    middle = []
+    if len(replaced) == len(typed):
+        middle = [{**word, "word": token} for word, token in zip(replaced, typed)]
+    elif typed:
+        time, end = replaced[0]["start"], replaced[-1]["end"]
+        per_letter = (end - time) / sum(map(len, typed))
+        for token in typed:
+            middle.append({"word": token, "start": time, "end": time + per_letter * len(token)})
+            time = middle[-1]["end"]
+    return {**cue, "lines": [old[:head] + middle + old[len(old) - tail:]]}
+
+
 def hex2ass(colour: str) -> str:
     """Convert '#RRGGBB' or '#RRGGBBAA' (AA = opacity, FF = opaque) to ASS '&HAABBGGRR'."""
     value = colour.strip().lstrip("#")
@@ -118,6 +153,15 @@ POSITIONS = {
 # ffmpeg's subtitles filter interprets force_style's Alignment using the legacy
 # SSA scheme (1-3 bottom, +4 top, +8 middle), so convert before using it there.
 LEGACY_ALIGNMENT = {1: 1, 2: 2, 3: 3, 4: 9, 5: 10, 6: 11, 7: 5, 8: 6, 9: 7}
+
+
+# Languages Whisper understands
+LANGUAGES = (
+    "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu "
+    "ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml "
+    "mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw "
+    "ta te tg th tk tl tr tt uk ur uz vi yi yo zh"
+).split()
 
 
 def filename(path):
