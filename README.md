@@ -58,6 +58,14 @@ auto_subtitle_gui
 
 It leads through three steps: choose a video, check and correct the text, and pick a look. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
 
+### Installation package for Ubuntu
+
+For people who don't want to use the command line, `packaging/build-deb.sh` builds a `.deb` file for Ubuntu 24.04 and later (including Lubuntu) on amd64. It brings its own Python and Python packages; the system only has to provide ffmpeg and a few libraries, which are installed along with it. After a double-click on the file and installing it, "Auto Subtitle" is in the menu. It runs on the CPU; the speech recognition is downloaded when it is first used.
+
+```bash
+packaging/build-deb.sh     # needs uv and dpkg-deb; writes dist/auto-subtitle_<version>_amd64.deb
+```
+
 ## Usage on the command line
 
 The following command will generate a `subtitled/video.mp4` file contained the input video with overlayed subtitles.

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Auto Subtitle
+GenericName=Subtitle Creator
+GenericName[de]=Untertitel erstellen
+Comment=Create subtitles for your videos automatically
+Comment[de]=Automatisch Untertitel für Videos erstellen
+Exec=auto_subtitle_gui %f
+Icon=auto-subtitle
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=subtitles;captions;transcribe;whisper;
+Keywords[de]=Untertitel;Video;Spracherkennung;
+# Only types for which the desktops choose a player themselves. For others,
+# this program could become the one that opens them by default.
+MimeType=video/mp4;video/quicktime;
+StartupNotify=true
+StartupWMClass=auto-subtitle

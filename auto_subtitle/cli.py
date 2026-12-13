@@ -10,6 +10,7 @@ from .transcribe import MODELS, extract_audio, load_model, model_for_task, trans
 
 def main():
     parser = argparse.ArgumentParser(
+        prog="auto_subtitle",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("video", nargs="+", type=str,
                         help="paths to video files to transcribe")

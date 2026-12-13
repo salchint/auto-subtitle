@@ -9,7 +9,8 @@ import unicodedata
 
 import ffmpeg
 from PySide6.QtCore import QLocale, QObject, QProcess, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QFontInfo, QFontMetrics, QPixmap
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QColorDialog, QComboBox, QFileDialog,
     QFontComboBox, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
@@ -817,6 +818,8 @@ class Window(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    app.setDesktopFileName("auto-subtitle")  # connects the window to its menu entry
+    app.setWindowIcon(QIcon.fromTheme("auto-subtitle"))
     set_interface_language(QSettings("auto_subtitle", "auto_subtitle").value("interface_language"))
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         QMessageBox.critical(None, "Auto Subtitle",

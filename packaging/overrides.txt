@@ -1,0 +1,2 @@
+# only needed for faster-whisper's voice activity filter, which isn't used here
+onnxruntime; sys_platform == "never"
