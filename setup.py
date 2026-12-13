@@ -5,7 +5,7 @@ setup(
     name="auto_subtitle",
     packages=find_packages(),
     py_modules=["auto_subtitle"],
-    author="Miguel Piedrafita",
+    author="Thomas Strunz",
     install_requires=[
         'faster-whisper',
         'ffmpeg-python',
