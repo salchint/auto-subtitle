@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import unicodedata
 
 import ffmpeg
 from PySide6.QtCore import QLocale, QObject, QProcess, QSettings, Qt, QTimer, QUrl, Signal
@@ -16,6 +17,8 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from .burn import encode, preview, save_ass, video_size
+from .translations import (
+    INTERFACE_LANGUAGES, interface_language, language_name, set_interface_language, tr)
 from .utils import LANGUAGES, POSITIONS, filename, hex2ass, retype_cue, split_segments
 
 VIDEO_FILES = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpg", ".mpeg", ".3gp", ".ts", ".wmv")
@@ -131,14 +134,14 @@ class DropArea(QPushButton):
         self.layout().setStretch(1, 0 if picture else 1)
 
     def show_drop(self):
-        self._show("drop", "Drop it here")
+        self._show("drop", tr("Drop it here"))
 
     def show_video(self):
         """Show the chosen video, or the invitation to choose one."""
         if self.video:
             self._show("chosen", self.video, picture=True)
         else:
-            self._show("empty", "Drop a video here<br><br>or click to choose one")
+            self._show("empty", tr("Drop a video here<br><br>or click to choose one"))
 
     def set_video(self, path, duration):
         name = os.path.basename(path)
@@ -147,7 +150,8 @@ class DropArea(QPushButton):
         minutes, seconds = divmod(round(duration), 60)
         self.video = (
             f"<b>{html.escape(name)}</b>"
-            f" &nbsp;({minutes}:{seconds:02d})<br><small>Click to choose another one</small>")
+            f" &nbsp;({minutes}:{seconds:02d})<br><small>"
+            + tr("Click to choose another one") + "</small>")
         self.picture.show_picture(QPixmap())
         self.show_video()
 
@@ -176,20 +180,20 @@ class ColourButton(QPushButton):
 def combo(choices, current):
     box = QComboBox()
     for label, value in choices:
-        box.addItem(label, value)
+        box.addItem(tr(label), value)
     box.setCurrentIndex(max(box.findData(current), 0))
     return box
 
 
 def language_choices():
-    """Names of all languages in the user's language, the user's own one first."""
-    names = []
-    for code in LANGUAGES:
-        language = QLocale.codeToLanguage("jv" if code == "jw" else code)
-        if language != QLocale.Language.AnyLanguage:
-            names.append((QLocale.languageToString(language), code))
-    own = QLocale.languageToCode(QLocale.system().language())
-    return [("Detect automatically", "")] + sorted(names, key=lambda n: (n[1] != own, n[0]))
+    """Names of all spoken languages, the user's own ones first."""
+    own = (QLocale.languageToCode(QLocale.system().language()), interface_language())
+    names = [(language_name(code), code) for code in LANGUAGES if language_name(code)]
+
+    def order(choice):
+        plain = unicodedata.normalize("NFD", choice[0])  # sort ä like a
+        return choice[1] not in own, plain
+    return [("Detect automatically", "")] + sorted(names, key=order)
 
 
 class Window(QWidget):
@@ -227,7 +231,12 @@ class Window(QWidget):
 
     def _step_bar(self):
         """The three steps at the top, which also lead to their pages."""
+        self.interface = combo([(name, code) for code, name in INTERFACE_LANGUAGES.items()],
+                               interface_language())
+        self.interface.setToolTip("Language / Sprache")
+        self.interface.activated.connect(self._change_language)
         row = QHBoxLayout()
+        row.addSpacing(self.interface.sizeHint().width())  # keeps the steps in the middle
         row.addStretch()
         self.steps = []
         bold = QFont(self.font())
@@ -235,7 +244,7 @@ class Window(QWidget):
         for number, title in enumerate(("Choose a video", "Check the text", "Pick a look"), 1):
             if number > 1:
                 row.addWidget(QLabel("›"))
-            button = QPushButton(f"{number}. {title}", flat=True, checkable=True, autoExclusive=True)
+            button = QPushButton(f"{number}. {tr(title)}", flat=True, checkable=True, autoExclusive=True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             # room for the bold title, so that nothing moves when the step changes
             button.setMinimumWidth(QFontMetrics(bold).horizontalAdvance(button.text()) + 28)
@@ -248,7 +257,36 @@ class Window(QWidget):
             self.steps.append(button)
             row.addWidget(button)
         row.addStretch()
+        row.addWidget(self.interface)
         return row
+
+    def _change_language(self):
+        """Continue in a new window, as all texts have to be replaced."""
+        code = self.interface.currentData()
+        if code == interface_language():
+            return
+        self._save_start_settings()
+        self.settings.setValue("interface_language", code)
+        set_interface_language(code)
+        window = Window()
+        window.restoreGeometry(self.saveGeometry())
+        window.task.setCurrentIndex(self.task.currentIndex())
+        window.more.setChecked(self.more.isChecked())
+        if self.video:
+            window.choose_video(self.video)
+        if self.cues:
+            window._fill_table(self.original)
+            for row, cue in enumerate(self.cues):
+                if cue is not self.original[row]:
+                    window.table.item(row, 2).setText(cue["text"])
+            window.unsaved = self.unsaved
+            window.table.setCurrentCell(self.table.currentRow(), 2)
+            window._show_step(self.step)
+        window.show()
+        QApplication.instance().window = window  # keeps it alive
+        self.unsaved = False  # nothing is lost
+        self.close()
+        self.deleteLater()
 
     def _start_page(self):
         self.drop = DropArea()
@@ -260,13 +298,13 @@ class Window(QWidget):
         self.accuracy = combo(ACCURACY, stored("accuracy", "turbo"))
         self.names = QLineEdit(stored("names", ""))
         self.names.setAcceptDrops(False)  # a video dropped here is meant for the window
-        self.names.setPlaceholderText("Optional, for example: Costa Rica, Tamarindo, pura vida")
+        self.names.setPlaceholderText(tr("Optional, for example: Costa Rica, Tamarindo, pura vida"))
         form = QFormLayout()
-        form.addRow("&Language spoken in the video:", self.language)
-        form.addRow("&Subtitles in:", self.task)
-        form.addRow("&Accuracy:", self.accuracy)
-        form.addRow("&Names and unusual words:", self.names)
-        self.start = QPushButton("Create subtitles", enabled=False)
+        form.addRow(tr("&Language spoken in the video:"), self.language)
+        form.addRow(tr("&Subtitles in:"), self.task)
+        form.addRow(tr("&Accuracy:"), self.accuracy)
+        form.addRow(tr("&Names and unusual words:"), self.names)
+        self.start = QPushButton(tr("Create subtitles"), enabled=False)
         self.start.clicked.connect(self.recognise)
 
         page = QWidget()
@@ -281,7 +319,7 @@ class Window(QWidget):
     def _busy_page(self):
         self.busy_text = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
         self.busy_bar = QProgressBar()
-        cancel = QPushButton("Cancel")
+        cancel = QPushButton(tr("Cancel"))
         cancel.clicked.connect(self.cancel)
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -306,10 +344,10 @@ class Window(QWidget):
         return page
 
     def _text_panel(self):
-        hint = QLabel("Double-click a line to correct it. To remove a line, delete its text.",
+        hint = QLabel(tr("Double-click a line to correct it. To remove a line, delete its text."),
                       wordWrap=True)
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["", "Time", "Text"])
+        self.table.setHorizontalHeaderLabels(["", tr("Time"), tr("Text")])
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -319,9 +357,9 @@ class Window(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.currentCellChanged.connect(lambda *_: self.preview_timer.start())
         self.table.itemChanged.connect(self._text_changed)
-        back = QPushButton("Choose another video")
+        back = QPushButton(tr("Choose another video"))
         back.clicked.connect(lambda: self._show_step(1))
-        forward = QPushButton("Next: pick a look")
+        forward = QPushButton(tr("Next: pick a look"))
         forward.clicked.connect(lambda: self._show_step(3))
 
         panel = QWidget()
@@ -337,7 +375,8 @@ class Window(QWidget):
         self.colour_set = QButtonGroup(self)
         colours = QGridLayout()
         for i, (name, (text, background, _)) in enumerate(COLOURS.items()):
-            button = QPushButton(name, checkable=True)
+            button = QPushButton(tr(name), checkable=True)
+            button.setProperty("look", name)
             button.setStyleSheet(
                 f"QPushButton {{ color: {text}; background: {background[:7]}; font-weight: bold;"
                 "  border: 3px solid transparent; border-radius: 8px; padding: 12px; }"
@@ -353,35 +392,36 @@ class Window(QWidget):
         self.opacity_text.setMinimumWidth(QFontMetrics(self.font()).horizontalAdvance("100 %"))
         self.opacity.valueChanged.connect(lambda value: self.opacity_text.setText(f"{value} %"))
         opacity = QHBoxLayout()
-        for widget in (QLabel("See-through"), self.opacity, QLabel("Solid"), self.opacity_text):
+        for widget in (QLabel(tr("See-through")), self.opacity, QLabel(tr("Solid")), self.opacity_text):
             opacity.addWidget(widget)
 
         self.font_box = QFontComboBox()
         families = QFontDatabase.families()
         wanted = stored("font", "Aerolite")
         self.font_box.setCurrentFont(QFont(wanted if wanted in families else QFontInfo(self.font()).family()))
-        self.text_colour = ColourButton("Text colour")
-        self.box_colour = ColourButton("Background colour")
-        self.spoken_colour = ColourButton("Colour of the spoken word")
+        self.text_colour = ColourButton(tr("Text colour"))
+        self.box_colour = ColourButton(tr("Background colour"))
+        self.spoken_colour = ColourButton(tr("Colour of the spoken word"))
         own_look = QWidget(visible=False)
         own = QFormLayout(own_look)
         own.setContentsMargins(0, 0, 0, 0)
-        own.addRow("Font:", self.font_box)
-        own.addRow("Text:", self.text_colour)
-        own.addRow("Background:", self.box_colour)
-        own.addRow("Spoken word:", self.spoken_colour)
-        self.more = QToolButton(text="My own colours and font", checkable=True, autoRaise=True,
+        own.addRow(tr("Font:"), self.font_box)
+        own.addRow(tr("Text:"), self.text_colour)
+        own.addRow(tr("Background:"), self.box_colour)
+        own.addRow(tr("Spoken word:"), self.spoken_colour)
+        self.more = QToolButton(text=tr("My own colours and font"), checkable=True, autoRaise=True,
                                 toolButtonStyle=Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
                                 arrowType=Qt.ArrowType.RightArrow)
         self.more.toggled.connect(own_look.setVisible)
         self.more.toggled.connect(lambda on: self.more.setArrowType(
             Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow))
 
-        self.colour_set.buttonClicked.connect(lambda button: self._set_colours(COLOURS[button.text()]))
+        self.colour_set.buttonClicked.connect(
+            lambda button: self._set_colours(COLOURS[button.property("look")]))
         last = tuple(stored("colours", "").split())
         last = last if len(last) == 3 else COLOURS["Gold"]
         for button in self.colour_set.buttons():
-            button.setChecked([c[:7] for c in COLOURS[button.text()]] == [c[:7] for c in last])
+            button.setChecked([c[:7] for c in COLOURS[button.property("look")]] == [c[:7] for c in last])
         self._set_colours(last)
 
         for box in (self.movement, self.size, self.place, self.font_box):
@@ -391,14 +431,14 @@ class Window(QWidget):
         self.opacity.valueChanged.connect(lambda _: self._colours_changed())
 
         form = QFormLayout()
-        form.addRow("&Movement:", self.movement)
-        form.addRow("&Size:", self.size)
-        form.addRow("&Position:", self.place)
-        form.addRow("&Background:", opacity)
+        form.addRow(tr("&Movement:"), self.movement)
+        form.addRow(tr("&Size:"), self.size)
+        form.addRow(tr("&Position:"), self.place)
+        form.addRow(tr("&Background:"), opacity)
         form.labelForField(opacity).setBuddy(self.opacity)
-        back = QPushButton("Back to the text")
+        back = QPushButton(tr("Back to the text"))
         back.clicked.connect(lambda: self._show_step(2))
-        save = QPushButton("Save video…")
+        save = QPushButton(tr("Save video…"))
         save.clicked.connect(self._ask_where_to_save)
 
         panel = QWidget()
@@ -428,6 +468,7 @@ class Window(QWidget):
         for number, button in enumerate(self.steps, 1):
             button.setEnabled(number == 1 or bool(self.cues))  # later steps need a text
             button.setChecked(number == step)
+        self.interface.setEnabled(True)
         self.step = step
         self._stop_sound()
         self.pages.setCurrentIndex(0 if step == 1 else 2)
@@ -440,8 +481,8 @@ class Window(QWidget):
         self.busy_bar.setRange(0, 0 if fraction is None else 100)  # 0, 0 = "working"
         self.busy_bar.setValue(round((fraction or 0) * 100))
         self.pages.setCurrentIndex(1)
-        for button in self.steps:
-            button.setEnabled(False)
+        for widget in (*self.steps, self.interface):
+            widget.setEnabled(False)
 
     def _problem(self, text, details=""):
         box = QMessageBox(QMessageBox.Icon.Warning, "Auto Subtitle", text, parent=self)
@@ -476,8 +517,8 @@ class Window(QWidget):
     def _browse(self):
         patterns = " ".join(f"*{s} *{s.upper()}" for s in VIDEO_FILES)
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose a video", self.settings.value("folder", os.path.expanduser("~")),
-            f"Videos ({patterns});;All files (*)")
+            self, tr("Choose a video"), self.settings.value("folder", os.path.expanduser("~")),
+            f"{tr('Videos')} ({patterns});;{tr('All files')} (*)")
         if path:
             self.choose_video(path)
 
@@ -489,9 +530,10 @@ class Window(QWidget):
         except (ffmpeg.Error, KeyError, ValueError):
             kinds = set()
         if "video" not in kinds:
-            return self._problem(f"“{os.path.basename(path)}” is not a video that can be opened.")
+            return self._problem(tr("“{name}” is not a video that can be opened.").format(
+                name=os.path.basename(path)))
         if "audio" not in kinds:
-            return self._problem("This video has no sound, so there is nothing to write down.")
+            return self._problem(tr("This video has no sound, so there is nothing to write down."))
         if path != self.video and self.cues:  # the text belongs to the previous video
             if not self._may_discard():
                 return
@@ -516,17 +558,20 @@ class Window(QWidget):
         if ok and picture.loadFromData(png):
             self.drop.picture.show_picture(picture)
 
-    def recognise(self):
-        if not self._may_discard():
-            return
+    def _save_start_settings(self):
         for key, value in (("language", self.language.currentData()), ("names", self.names.text()),
                            ("accuracy", self.accuracy.currentData())):
             self.settings.setValue(key, value)
+
+    def recognise(self):
+        if not self._may_discard():
+            return
+        self._save_start_settings()
         options = {
             "video": self.video, "model": self.accuracy.currentData(),
             "task": self.task.currentData(), "language": self.language.currentData() or None,
             "initial_prompt": self.names.text().strip() or None}
-        self._show_busy("Getting ready…")
+        self._show_busy(tr("Getting ready…"))
         self.stage, self.segments, self.reason = "start", None, ""
         self.job = Job(self, [sys.executable, "-m", "auto_subtitle.worker", json.dumps(options)],
                        by_line=True)
@@ -538,10 +583,10 @@ class Window(QWidget):
         if "stage" in message:
             self.stage = message["stage"]
             self._show_busy({
-                "start": "Getting ready…",
-                "download": "Downloading the speech recognition. This can take a while, "
-                            "but is only necessary once.",
-                "listen": "Listening and writing down the text…",
+                "start": tr("Getting ready…"),
+                "download": tr("Downloading the speech recognition. This can take a while, "
+                               "but is only necessary once."),
+                "listen": tr("Listening and writing down the text…"),
             }[self.stage], message["fraction"])
         self.segments = message.get("segments", self.segments)
         self.reason = message.get("error", self.reason)
@@ -551,18 +596,18 @@ class Window(QWidget):
         if not ok or self.segments is None:
             self._show_step(1)
             return self._problem(
-                "The speech recognition could not be downloaded. Please check your internet "
-                "connection and try again." if self.stage == "download" or "Hub" in self.reason
+                tr("The speech recognition could not be downloaded. Please check your internet "
+                   "connection and try again.") if self.stage == "download" or "Hub" in self.reason
                 or "Connect" in self.reason else
-                "The text could not be recognised. Perhaps the computer ran out of memory. "
-                "A faster setting for “Accuracy” needs less.", f"{self.reason}\n\n{errors}".strip())
+                tr("The text could not be recognised. Perhaps the computer ran out of memory. "
+                   "A faster setting for “Accuracy” needs less."), f"{self.reason}\n\n{errors}".strip())
 
         # as many letters per line as fit at medium size: 24 for upright phone videos
         width, height = video_size(self.video)
         cues = split_segments(self.segments, 1, max(12, min(42, round(42.7 * width / height))))
         if not cues:
             self._show_step(1)
-            return self._problem("No speech was found in this video.")
+            return self._problem(tr("No speech was found in this video."))
         self._fill_table(cues)
         self.unsaved = False
         self._show_step(2)
@@ -587,7 +632,7 @@ class Window(QWidget):
             time.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
             self.table.setItem(row, 1, time)
             self.table.setItem(row, 2, QTableWidgetItem(cue["text"].strip()))
-            play = QPushButton(flat=True, toolTip="Listen to this line")
+            play = QPushButton(flat=True, toolTip=tr("Listen to this line"))
             play.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
             play.setCursor(Qt.CursorShape.PointingHandCursor)
             play.clicked.connect(lambda _, row=row: self._listen(row))
@@ -632,7 +677,7 @@ class Window(QWidget):
         if not self.unsaved:
             return True
         return QMessageBox.question(
-            self, "Auto Subtitle", "Your corrections are not saved in a video yet. Discard them?",
+            self, "Auto Subtitle", tr("Your corrections are not saved in a video yet. Discard them?"),
             QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Discard
 
@@ -703,22 +748,23 @@ class Window(QWidget):
     def _ask_where_to_save(self):
         folder = os.path.dirname(self.video)
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save the video with subtitles",
-            os.path.join(folder, f"{filename(self.video)} with subtitles.mp4"), "Video (*.mp4)")
+            self, tr("Save the video with subtitles"),
+            os.path.join(folder, tr("{name} with subtitles").format(
+                name=filename(self.video)) + ".mp4"), f"{tr('Video')} (*.mp4)")
         if path:
             self.save(path if path.lower().endswith(".mp4") else path + ".mp4")
 
     def save(self, path):
         if os.path.exists(path) and os.path.samefile(path, self.video):
-            return self._problem("Please choose another name, so that your original video is kept.")
+            return self._problem(tr("Please choose another name, so that your original video is kept."))
         if not any(cue["text"].strip() for cue in self.cues):
-            return self._problem("All lines are empty, so there are no subtitles to save.")
+            return self._problem(tr("All lines are empty, so there are no subtitles to save."))
         self.target = path
         # an unfinished video must not look like a finished one, or replace one
         self.unfinished = os.path.join(os.path.dirname(path), f".{filename(path)}.unfinished.mp4")
         command = encode(self.video, self._save_subtitles("final.ass", self.cues),
                          self.unfinished, preset="veryfast").compile(overwrite_output=True)
-        self._show_busy("Saving the video…", 0)
+        self._show_busy(tr("Saving the video…"), 0)
         self.job = Job(self, command + ["-loglevel", "error", "-progress", "pipe:1"], by_line=True)
         self.job.line.connect(self._saving_message)
         self.job.done.connect(self._saved)
@@ -726,7 +772,7 @@ class Window(QWidget):
     def _saving_message(self, line):
         key, _, value = line.partition("=")
         if key == "out_time_us" and value.isdigit():
-            self._show_busy("Saving the video…", min(int(value) / 1e6 / self.duration, 1))
+            self._show_busy(tr("Saving the video…"), min(int(value) / 1e6 / self.duration, 1))
 
     def _saved(self, ok, _, errors):
         self.job = None
@@ -738,14 +784,15 @@ class Window(QWidget):
                 ok, errors = False, str(error)
         if not ok:
             self._remove_unfinished()
-            return self._problem("The video could not be saved. Is there enough free space, and "
-                                 "are you allowed to save in this folder?", errors)
+            return self._problem(tr("The video could not be saved. Is there enough free space, and "
+                                    "are you allowed to save in this folder?"), errors)
         self.unsaved = False
         box = QMessageBox(QMessageBox.Icon.Information, "Auto Subtitle",
-                          f"Done! Your video was saved as\n“{os.path.basename(self.target)}”.", parent=self)
-        watch = box.addButton("Watch it", QMessageBox.ButtonRole.AcceptRole)
-        folder = box.addButton("Open the folder", QMessageBox.ButtonRole.ActionRole)
-        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+                          tr("Done! Your video was saved as\n“{name}”.").format(
+                              name=os.path.basename(self.target)), parent=self)
+        watch = box.addButton(tr("Watch it"), QMessageBox.ButtonRole.AcceptRole)
+        folder = box.addButton(tr("Open the folder"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(tr("Close"), QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() in (watch, folder):
             QDesktopServices.openUrl(QUrl.fromLocalFile(
@@ -770,11 +817,12 @@ class Window(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    set_interface_language(QSettings("auto_subtitle", "auto_subtitle").value("interface_language"))
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         QMessageBox.critical(None, "Auto Subtitle",
-                             "The program “ffmpeg” is missing. Please install it first.")
+                             tr("The program “ffmpeg” is missing. Please install it first."))
         sys.exit(1)
-    window = Window()
+    app.window = window = Window()
     window.show()
     if len(app.arguments()) > 1:  # e.g. "Open with" in the file manager
         window.choose_video(os.path.abspath(app.arguments()[1]))
