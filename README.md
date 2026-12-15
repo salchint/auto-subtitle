@@ -58,7 +58,7 @@ sudo apt install libxcb-cursor0  # on Ubuntu and its variants
 auto_subtitle_gui
 ```
 
-It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance the sound. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
+It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance picture and sound. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
 
 ### Installation package for Ubuntu
 
@@ -136,6 +136,14 @@ For example, white text on a semi-transparent black box at the top:
 
 In the window, step 4 offers the same choices. The title's font, size and colours start either from the subtitle look or from the last used title style, which can be chosen at the bottom of that step.
 
+### Picture
+
+`--smooth_skin gentle` (or `medium`, `strong`) softens skin and fine wrinkles. An edge-preserving blur (ffmpeg's `bilateral`) is blended in only where the colour is skin-like, so hair, eyes and the background stay sharp; other skin-coloured surfaces such as wood or sand become slightly softer too. Saving takes about two to three times as long.
+
+### End of the video
+
+`--cut_end SECONDS` leaves out the last seconds, for example where a hand reaches for the phone. `--fade_out SECONDS` fades picture, subtitles and sound out to black and silence at the (new) end. Fading re-encodes the sound as AAC.
+
 ### Sound
 
 Both options re-encode the sound as AAC (192 kbit/s); without them, it is copied unchanged.
@@ -145,7 +153,7 @@ Both options re-encode the sound as AAC (192 kbit/s); without them, it is copied
 
       auto_subtitle video.mp4 --loudness -16 --reduce_noise true
 
-In the window, step 5 offers both as switches, and plays 8.1 seconds of the sound as it will be saved.
+In the window, step 5 offers these as switches, with a choice of strength for the skin smoothing and of seconds for cutting and fading, and plays 8.1 seconds of the sound as it will be saved.
 
 ### Video quality
 

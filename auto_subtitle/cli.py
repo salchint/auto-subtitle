@@ -3,7 +3,7 @@ import argparse
 import warnings
 import tempfile
 from .utils import filename, str2bool, write_srt, split_segments, hex2ass, LANGUAGES, POSITIONS
-from .burn import burn_in, DEFAULT_FONT, VIDEO_CODECS, PRESETS
+from .burn import burn_in, duration, DEFAULT_FONT, VIDEO_CODECS, PRESETS
 from .corrections import load_replacements, apply_replacements
 from .transcribe import MODELS, extract_audio, load_model, model_for_task, transcribe
 
@@ -123,6 +123,18 @@ def main():
     title.add_argument("--title_shadow_distance", type=float, default=2,
                        help="distance of the shadow, measured like --font_size")
 
+    picture = parser.add_argument_group("picture")
+    picture.add_argument("--smooth_skin", type=str, default=None, choices=["gentle", "medium", "strong"],
+                         help="soften skin and fine wrinkles, keeping edges, hair and background sharp; "
+                              "if not given, the picture is unchanged")
+
+    ending = parser.add_argument_group("end of the video")
+    ending.add_argument("--cut_end", type=float, default=0, metavar="SECONDS",
+                        help="leave out this many seconds at the end of the video")
+    ending.add_argument("--fade_out", type=float, default=0, metavar="SECONDS",
+                        help="fade picture and sound out to black and silence during this many "
+                             "seconds at the end; 0 = no fade")
+
     sound = parser.add_argument_group("sound", "changing the sound re-encodes it as AAC")
     sound.add_argument("--loudness", type=float, default=None, metavar="LUFS",
                        help="even out the volume to this loudness, e.g. -16, which is usual for "
@@ -158,6 +170,11 @@ def main():
     title = title_options(args, style)
     loudness: float = args.pop("loudness")
     reduce_noise: bool = args.pop("reduce_noise")
+    skin: str = args.pop("smooth_skin")
+    cut: float = args.pop("cut_end")
+    fade: float = args.pop("fade_out")
+    if cut < 0 or fade < 0:
+        parser.error("--cut_end and --fade_out must not be negative")
     if loudness is not None and not -70 <= loudness <= -5:
         parser.error("--loudness must be between -70 and -5")
     animation: str = args.pop("animation")
@@ -204,11 +221,14 @@ def main():
         if srt_only:
             continue
 
+        if cut and duration(path) - cut < 0.5:
+            print(f"Skipping {filename(path)}: it is not longer than --cut_end.")
+            continue
         print(f"Adding subtitles to {filename(path)}...")
         out_path = os.path.join(output_dir, f"{filename(path)}.mp4")
         burn_in(path, srt_path, cues, out_path, style, animation, video_codec, crf, preset,
                 {**title, "text": filename(path)} if title and not title["text"] else title,
-                loudness, reduce_noise)
+                loudness, reduce_noise, skin, cut, fade or None)
         print(f"Saved subtitled video to {os.path.abspath(out_path)}.")
 
 

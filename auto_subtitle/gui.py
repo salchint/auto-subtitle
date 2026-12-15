@@ -12,7 +12,8 @@ from PySide6.QtCore import QLocale, QObject, QProcess, QSettings, Qt, QTimer, QU
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QPixmap)
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFileDialog,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox,
+    QDoubleSpinBox, QFileDialog,
     QFontComboBox, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSizePolicy,
     QSlider, QStackedWidget, QStyle,
@@ -40,6 +41,7 @@ SIZES = [("Small", 14), ("Medium", 18), ("Large", 23)]
 TITLE_SIZES = [("Small", 24), ("Medium", 32), ("Large", 42)]  # in the same order as SIZES
 TITLE_PLACES = [("Top", 15), ("Middle", 50), ("Bottom", 85)]
 EDGES = [("None", "none"), ("Outline", "outline"), ("Shadow", "shadow")]
+SKIN_LEVELS = [("Gentle", "gentle"), ("Medium", "medium"), ("Strong", "strong")]
 TITLE_SECONDS = 2.5
 LISTEN_SECONDS = 8.1  # how much of the enhanced sound the preview plays
 PLACES = [("Bottom", "bottom"), ("Middle", "center"), ("Top", "top")]
@@ -581,6 +583,44 @@ class Window(QWidget):
 
     def _enhance_panel(self):
         stored = self.settings.value
+        self.smooth = QCheckBox(tr("Smooth skin"))
+        self.smooth.setChecked(stored("enhance_skin", False, type=bool))
+        self.skin_level = combo(SKIN_LEVELS, stored("enhance_skin_level", "gentle"))
+        self.skin_level.setEnabled(self.smooth.isChecked())
+        self.smooth.toggled.connect(self.skin_level.setEnabled)
+        self.smooth.toggled.connect(lambda on: self.settings.setValue("enhance_skin", on))
+        self.skin_level.currentIndexChanged.connect(
+            lambda _: self.settings.setValue("enhance_skin_level", self.skin_level.currentData()))
+        for signal in (self.smooth.toggled, self.skin_level.currentIndexChanged):
+            signal.connect(lambda _: self.preview_timer.start())
+        skin = QHBoxLayout()
+        skin.addWidget(self.smooth)
+        skin.addWidget(self.skin_level)
+        skin.addStretch()
+
+        # the end of the clip: cut off, and fade out
+        rows = []
+        for name, label, default, lowest, highest in (("cut", "Cut off the end:", 1.0, 0.1, 60),
+                                                      ("fade", "Fade out at the end:", 1.0, 0.2, 10)):
+            box = QCheckBox(tr(label))
+            box.setChecked(stored(f"enhance_{name}", False, type=bool))
+            seconds = QDoubleSpinBox(decimals=1, singleStep=0.1, minimum=lowest, maximum=highest,
+                                     suffix=" s", locale=QLocale(interface_language()))
+            seconds.setValue(float(stored(f"enhance_{name}_seconds", default)))
+            seconds.setEnabled(box.isChecked())
+            box.toggled.connect(seconds.setEnabled)
+            box.toggled.connect(lambda on, name=name: self.settings.setValue(f"enhance_{name}", on))
+            seconds.valueChanged.connect(
+                lambda value, name=name: self.settings.setValue(f"enhance_{name}_seconds", value))
+            for signal in (box.toggled, seconds.valueChanged):
+                signal.connect(lambda _: self._stop_sound())  # the measured sound may change
+            row = QHBoxLayout()
+            row.addWidget(box)
+            row.addWidget(seconds)
+            row.addStretch()
+            rows.append(row)
+            setattr(self, name, box)
+            setattr(self, f"{name}_seconds", seconds)
         self.normalise = QCheckBox(tr("Even out the volume"))
         self.normalise.setChecked(stored("enhance_volume", True, type=bool))
         self.denoise = QCheckBox(tr("Reduce background noise"))
@@ -606,6 +646,15 @@ class Window(QWidget):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
+        layout.addLayout(skin)
+        layout.addWidget(explanation(tr(
+            "Softens skin and fine wrinkles; hair, eyes and the background stay sharp. "
+            "Saving takes longer.")))
+        layout.addLayout(rows[0])
+        layout.addWidget(explanation(tr(
+            "Leaves out the last seconds, for example where a hand reaches for the phone.")))
+        layout.addLayout(rows[1])
+        layout.addWidget(explanation(tr("Picture and sound fade out to black and silence.")))
         layout.addWidget(self.normalise)
         layout.addWidget(explanation(tr(
             "Makes quiet videos louder and loud ones quieter, to the level that is usual on phones "
@@ -620,14 +669,26 @@ class Window(QWidget):
         layout.addLayout(self._buttons(back, save))
         return panel
 
+    def _end(self):
+        """Where the saved video ends, in seconds."""
+        return self.duration - self.cut_seconds.value() if self.cut.isChecked() else self.duration
+
+    def _fade(self):
+        """How long the end fades out, or None."""
+        return min(self.fade_seconds.value(), self._end()) if self.fade.isChecked() else None
+
+    def _skin(self):
+        """The level of skin smoothing, or None."""
+        return self.skin_level.currentData() if self.smooth.isChecked() else None
+
     def _with_audio(self, then, saving=False):
         """Call then(filters) with the audio filters for the chosen enhancements,
         once they are known: evening out the volume needs measuring first."""
-        key = (self.video, self.denoise.isChecked(), self.normalise.isChecked())
-        if key in self.audio or not any(key[1:]):
+        key = (self.video, self.denoise.isChecked(), self.normalise.isChecked(), self._end())
+        if key in self.audio or not any(key[1:3]):
             return then(self.audio.get(key, []))
         job = Job(self, [sys.executable, "-m", "auto_subtitle.enhance", self.video,
-                         *("1" if on else "0" for on in key[1:])])
+                         *("1" if on else "0" for on in key[1:3]), f"{key[3]:.3f}"])
 
         def done(ok, output, errors):
             if saving:
@@ -662,7 +723,7 @@ class Window(QWidget):
             return
         spoken = [cue for cue in self.cues if cue["text"].strip()]
         start = max(spoken[0]["start"] - 0.2, 0) if spoken else 0
-        start = max(min(start, self.duration - LISTEN_SECONDS), 0)
+        start = max(min(start, self._end() - LISTEN_SECONDS), 0)
         length = LISTEN_SECONDS
         if any(name == "loudnorm" for name, _ in filters):
             # loudnorm holds back 3 seconds, which ffplay drops at the end:
@@ -770,7 +831,8 @@ class Window(QWidget):
                 "size": self.title_size.value(), "colour": hex2ass(self.title_colour.colour),
                 "position": self.title_place.value(), "edge": self.title_edge.currentData(),
                 "edge_colour": hex2ass(self.title_edge_colour.colour),
-                "edge_width": self.title_edge_width.value() / 2, "duration": TITLE_SECONDS}
+                "edge_width": self.title_edge_width.value() / 2,
+                "duration": min(TITLE_SECONDS, self._end())}
 
     def _buttons(self, back, forward):
         """The bottom row: going back on the left, the main action on the right."""
@@ -865,6 +927,7 @@ class Window(QWidget):
         self.title_ready = False  # the title starts afresh for each video
         self.settings.setValue("folder", os.path.dirname(path))
         self.drop.set_video(path, self.duration)
+        self.cut_seconds.setMaximum(max(self.duration - 1, 0.1))  # at least a second remains
         if self.still_job:
             self.still_job.cancel()
         # not the very first picture, which is often black
@@ -1122,14 +1185,14 @@ class Window(QWidget):
         if self.preview_job:  # still busy with the previous one
             return self.preview_timer.start()
         if self.step >= 4:  # the title fully visible, with the subtitles of that moment
-            time = min(1.0, self.duration / 2)
+            time = min(1.0, self._end() / 2)
             subtitles = self._save_subtitles("preview.ass", self.cues, self._title())
         else:
             cue = self.cues[max(self.table.currentRow(), 0)]
             # the moment at which the whole line is visible, animations included
             time = min(max(cue["end"], cue["start"] + 0.2), max(self.duration - 0.2, 0))
             subtitles = self._save_subtitles("preview.ass", [{**cue, "end": cue["end"] + 1}])
-        self.preview_job = Job(self, preview(self.video, time, subtitles).compile()
+        self.preview_job = Job(self, preview(self.video, time, subtitles, skin=self._skin()).compile()
                                + ["-loglevel", "error"])
         self.preview_job.done.connect(self._preview_ready)
 
@@ -1165,7 +1228,9 @@ class Window(QWidget):
     def _encode(self, audio_filters):
         command = encode(self.video, self._save_subtitles("final.ass", self.cues, self._title()),
                          self.unfinished, preset="veryfast",
-                         audio_filters=audio_filters).compile(overwrite_output=True)
+                         audio_filters=audio_filters, skin=self._skin(),
+                         end=self._end() if self.cut.isChecked() else None,
+                         fade=self._fade()).compile(overwrite_output=True)
         self._show_busy(tr("Saving the video…"), 0)
         self.job = Job(self, command + ["-loglevel", "error", "-progress", "pipe:1"], by_line=True)
         self.job.line.connect(self._saving_message)
@@ -1174,7 +1239,7 @@ class Window(QWidget):
     def _saving_message(self, line):
         key, _, value = line.partition("=")
         if key == "out_time_us" and value.isdigit():
-            self._show_busy(tr("Saving the video…"), min(int(value) / 1e6 / self.duration, 1))
+            self._show_busy(tr("Saving the video…"), min(int(value) / 1e6 / self._end(), 1))
 
     def _saved(self, ok, _, errors):
         self.job = None

@@ -124,6 +124,19 @@ TEXTS = {"de": {
     "Enhance": "Verbessern",
     "Next: enhance": "Weiter: Verbessern",
     "Back to the title": "Zurück zum Titel",
+    "Smooth skin": "Haut glätten",
+    "Gentle": "Sanft",
+    "Strong": "Stark",
+    "Softens skin and fine wrinkles; hair, eyes and the background stay sharp. "
+    "Saving takes longer.":
+        "Macht Haut und feine Fältchen weicher; Haare, Augen und Hintergrund bleiben scharf. "
+        "Das Speichern dauert länger.",
+    "Cut off the end:": "Ende abschneiden:",
+    "Leaves out the last seconds, for example where a hand reaches for the phone.":
+        "Lässt die letzten Sekunden weg, zum Beispiel, wo eine Hand zum Handy greift.",
+    "Fade out at the end:": "Am Ende ausblenden:",
+    "Picture and sound fade out to black and silence.":
+        "Bild und Ton werden zu Schwarz und Stille ausgeblendet.",
     "Even out the volume": "Lautstärke angleichen",
     "Makes quiet videos louder and loud ones quieter, to the level that is usual on phones "
     "(−16\u00a0LUFS).":
