@@ -12,6 +12,11 @@ REFERENCE_HEIGHT = 288
 # Pop animation: each word grows from 70% past full size, then settles.
 POP_IN_MS, POP_SETTLE_MS = 80, 150
 
+# Title: fades out at its end; its shadow is slightly blurred and 80% opaque
+TITLE_FADE_MS = 500
+TITLE_SHADOW_ALPHA = "&H33&"
+TITLE_SHADOW_BLUR = 0.3  # relative to the 288px canvas, like the sizes
+
 
 def ass_time(seconds: float) -> str:
     cs = round(max(seconds, 0) * 100)
@@ -32,7 +37,13 @@ def split_colour(ass_colour: str):
 
 
 def write_ass(cues: Iterator[dict], file: TextIO, style: dict,
-              width: int, height: int, animation: str):
+              width: int, height: int, animation: str, title: dict = None):
+    """Write the cues, and optionally a title shown at the start.
+
+    A title has: text, font, size (like font_size), colour, position (0-100%
+    of the height, for its centre), edge ('none', 'outline' or 'shadow'),
+    edge_colour, edge_width (outline width or shadow distance, relative to
+    the same 288px canvas) and duration in seconds."""
     scale = height / REFERENCE_HEIGHT
     margin = round(10 * scale)
     print(
@@ -55,6 +66,7 @@ def write_ass(cues: Iterator[dict], file: TextIO, style: dict,
         f"{style['font_colour']},{style['font_colour']},&HFF000000,"
         f"{style['background_colour']},0,0,0,0,100,100,0,0,4,{scale:.2f},0,"
         f"{style['alignment']},{margin},{margin},{margin},1\n"
+        + (title_style(title, scale, margin) if title else "") +
         "\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -64,6 +76,11 @@ def write_ass(cues: Iterator[dict], file: TextIO, style: dict,
     def event(start, end, text, layer=0):
         print(f"Dialogue: {layer},{ass_time(start)},{ass_time(end)},Default,,0,0,0,,{text}",
               file=file)
+
+    if title:
+        for layer, text in title_events(title, width, height, scale):
+            print(f"Dialogue: {layer},{ass_time(0)},{ass_time(title['duration'])},Title,,0,0,0,,"
+                  f"{text}", file=file)
 
     for cue in cues:
         lines = cue.get("lines")
@@ -86,6 +103,31 @@ def write_ass(cues: Iterator[dict], file: TextIO, style: dict,
                 # but still laid out, so the word scales around its own centre
                 # without nudging the rest of the line.
                 event(start, end, pop_word_text(lines, i, style), layer=1)
+
+
+def title_style(title, scale, margin) -> str:
+    outline = title["edge"] == "outline"
+    return (f"Style: Title,{title['font']},{title['size'] * scale:.1f},"
+            f"{title['colour']},{title['colour']},"
+            f"{title['edge_colour'] if outline else '&HFF000000'},&HFF000000,"
+            f"0,0,0,0,100,100,0,0,1,{title['edge_width'] * scale if outline else 0:.2f},0,"
+            f"5,{margin},{margin},{margin},1\n")
+
+
+def title_events(title, width, height, scale):
+    """(layer, text) of the title; above the subtitles, which use layers 0 and 1."""
+    x, y = width / 2, height * title["position"] / 100  # always centred horizontally
+    fade = f"\\fad(0,{TITLE_FADE_MS})"
+    text = escape(title["text"].strip()).replace("\n", "\\N")
+    events = []
+    if title["edge"] == "shadow":
+        # a blurred copy of the text, drawn separately so that the text itself stays sharp
+        shadow, _ = split_colour(title["edge_colour"])
+        d = title["edge_width"] * scale
+        events.append((2, f"{{\\pos({x + d:.1f},{y + d:.1f}){fade}\\1c{shadow}"
+                          f"\\1a{TITLE_SHADOW_ALPHA}\\bord0\\blur{TITLE_SHADOW_BLUR * scale:.2f}}}{text}"))
+    events.append((3, f"{{\\pos({x:.1f},{y:.1f}){fade}}}{text}"))
+    return events
 
 
 def _render(lines, word_tags) -> str:

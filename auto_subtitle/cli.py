@@ -8,6 +8,41 @@ from .corrections import load_replacements, apply_replacements
 from .transcribe import MODELS, extract_audio, load_model, model_for_task, transcribe
 
 
+TITLE_POSITIONS = {"top": 15, "middle": 50, "center": 50, "bottom": 85}
+
+
+def title_position(value: str) -> float:
+    if value.lower() in TITLE_POSITIONS:
+        return TITLE_POSITIONS[value.lower()]
+    try:
+        position = float(value.rstrip("%"))
+    except ValueError:
+        position = -1
+    if not 0 <= position <= 100:
+        raise argparse.ArgumentTypeError(
+            f"expected 'top', 'middle', 'bottom' or a percentage from 0 to 100, got {value}")
+    return position
+
+
+def title_options(args: dict, style: dict):
+    """The title as write_ass expects it, or None; removes its options from args."""
+    options = {key.removeprefix("title_"): args.pop(key) for key in list(args) if key.startswith("title")}
+    text = options.pop("title")
+    if text is None:
+        return None
+    edge = options["edge"]
+    opaque_background = style["background_colour"][:2] + "00" + style["background_colour"][4:]
+    return {
+        "text": text.replace("\\n", "\n"), "duration": options["duration"],
+        "font": options["font"] or style["font"], "size": options["size"],
+        "colour": options["colour"] or style["font_colour"], "position": options["position"],
+        "edge": edge,
+        "edge_colour": options["shadow_colour"] if edge == "shadow"
+        else options["outline_colour"] or opaque_background,
+        "edge_width": options["shadow_distance"] if edge == "shadow" else options["outline_width"],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="auto_subtitle",
@@ -61,6 +96,33 @@ def main():
     style.add_argument("--highlight_colour", "--highlight_color", type=hex2ass, default="#A4161A",
                        help="colour of the spoken word with --animation karaoke; default is deep crimson")
 
+    title = parser.add_argument_group(
+        "title", "a title shown at the start of the video; it fades out at the end")
+    title.add_argument("--title", type=str, default=None, nargs="?", const="",
+                       help="text of the title, \\n starts a new line; without text, the file name "
+                            "without extension is used; without this option, there is no title")
+    title.add_argument("--title_duration", type=float, default=2.5,
+                       help="seconds the title is shown")
+    title.add_argument("--title_font", type=str, default=None,
+                       help="font of the title; if not given, the subtitles' --font")
+    title.add_argument("--title_size", type=float, default=32,
+                       help="font size of the title, measured like --font_size")
+    title.add_argument("--title_colour", "--title_color", type=hex2ass, default=None,
+                       help="text colour of the title; if not given, the subtitles' --font_colour")
+    title.add_argument("--title_position", type=title_position, default="middle",
+                       help="'top', 'middle', 'bottom' or a percentage of the height (0 = top) "
+                            "for the title's centre; it is always centred horizontally")
+    title.add_argument("--title_edge", type=str, default="outline", choices=["none", "outline", "shadow"],
+                       help="an outline around the letters or a soft shadow")
+    title.add_argument("--title_outline_colour", "--title_outline_color", type=hex2ass, default=None,
+                       help="colour of the outline; if not given, the subtitles' --background_colour, opaque")
+    title.add_argument("--title_outline_width", type=float, default=2,
+                       help="width of the outline, measured like --font_size")
+    title.add_argument("--title_shadow_colour", "--title_shadow_color", type=hex2ass, default="#000000",
+                       help="colour of the shadow, which is drawn 80%% opaque and slightly blurred")
+    title.add_argument("--title_shadow_distance", type=float, default=2,
+                       help="distance of the shadow, measured like --font_size")
+
     encoding = parser.add_argument_group(
         "video encoding", "burning in subtitles re-encodes the video; audio is copied unchanged when possible")
     encoding.add_argument("--video_codec", type=str, default="libx264", choices=list(VIDEO_CODECS),
@@ -85,6 +147,7 @@ def main():
     style = {key: args.pop(key) for key in (
         "font", "font_size", "font_colour", "background_colour", "highlight_colour")}
     style["alignment"] = POSITIONS[args.pop("position")]
+    title = title_options(args, style)
     animation: str = args.pop("animation")
     max_lines: int = args.pop("max_lines")
     max_line_width: int = args.pop("max_line_width")
@@ -131,7 +194,8 @@ def main():
 
         print(f"Adding subtitles to {filename(path)}...")
         out_path = os.path.join(output_dir, f"{filename(path)}.mp4")
-        burn_in(path, srt_path, cues, out_path, style, animation, video_codec, crf, preset)
+        burn_in(path, srt_path, cues, out_path, style, animation, video_codec, crf, preset,
+                {**title, "text": filename(path)} if title and not title["text"] else title)
         print(f"Saved subtitled video to {os.path.abspath(out_path)}.")
 
 

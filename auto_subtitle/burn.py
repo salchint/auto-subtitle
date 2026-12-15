@@ -19,23 +19,30 @@ DEFAULT_FONT = "Patrick Hand"
 
 def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
             animation: str = "none", video_codec: str = "libx264", crf: int = None,
-            preset: str = "medium"):
+            preset: str = "medium", title: dict = None):
     """Write a copy of the video at `path` with the subtitles drawn into it."""
-    if animation == "none":
+    if animation == "none" and not title:
         subtitles, options = srt_path, {"force_style": force_style(style)}
     else:
-        # animations need per-word styling, which only the ASS format offers
+        # animations and the title need styling that only the ASS format offers
         subtitles, options = os.path.splitext(srt_path)[0] + ".ass", {}
-        save_ass(path, cues, subtitles, style, animation)
+        save_ass(path, cues, subtitles, style, animation, title)
     encode(path, subtitles, out_path, video_codec, crf, preset, **options).run(
         quiet=True, overwrite_output=True)
 
 
-def save_ass(path: str, cues: list, ass_path: str, style: dict, animation: str):
-    """Write the cues as an ASS file that fits the video at `path`."""
+def save_ass(path: str, cues: list, ass_path: str, style: dict, animation: str,
+             title: dict = None):
+    """Write the cues, and the title if any, as an ASS file that fits the video at `path`."""
     width, height = video_size(path)
+    if title:  # not longer than the video
+        title = {**title, "duration": min(title["duration"], duration(path))}
     with open(ass_path, "w", encoding="utf-8") as ass:
-        write_ass(cues, ass, style, width, height, animation)
+        write_ass(cues, ass, style, width, height, animation, title)
+
+
+def duration(path: str) -> float:
+    return float(ffmpeg.probe(path)["format"]["duration"])
 
 
 def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264",

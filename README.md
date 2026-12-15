@@ -58,7 +58,7 @@ sudo apt install libxcb-cursor0  # on Ubuntu and its variants
 auto_subtitle_gui
 ```
 
-It leads through three steps: choose a video, check and correct the text, and pick a look. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
+It leads through four steps: choose a video, check and correct the text, pick a look, and add a title. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
 
 ### Installation package for Ubuntu
 
@@ -120,6 +120,21 @@ Animated subtitles are rendered from an `.ass` file (saved next to the `.srt` wh
 For example, white text on a semi-transparent black box at the top:
 
     auto_subtitle /path/to/video.mp4 --font "DejaVu Sans" --font_color "#FFFFFF" --background_color "#000000AA" --position top
+
+### Title
+
+`--title` shows a title in the first 2.5 seconds; it fades out at the end. Without text, the file name without extension is used. The title is always centred horizontally and, unless set otherwise, uses the subtitles' font and text colour with an outline in their background colour.
+
+    auto_subtitle video.mp4 --title "Mit dem Baum sein" --title_position top --title_edge shadow
+
+- `--title_duration` – seconds the title is shown (default `2.5`; never longer than the video)
+- `--title_font`, `--title_size` (default `32`, measured like `--font_size`), `--title_colour`
+- `--title_position` – `top`, `middle` (default), `bottom`, or a percentage of the height for the title's centre (`0` = top)
+- `--title_edge` – `outline` (default), `shadow` or `none`
+- `--title_outline_colour`, `--title_outline_width` (default `2`)
+- `--title_shadow_colour` (default black), `--title_shadow_distance` (default `2`); the shadow is slightly blurred and 80% opaque
+
+In the window, step 4 offers the same choices. The title's font, size and colours start either from the subtitle look or from the last used title style, which can be chosen at the bottom of that step.
 
 ### Video quality
 

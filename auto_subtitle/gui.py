@@ -12,9 +12,10 @@ from PySide6.QtCore import QLocale, QObject, QProcess, QSettings, Qt, QTimer, QU
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QPixmap)
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QColorDialog, QComboBox, QFileDialog,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFileDialog,
     QFontComboBox, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QStackedWidget, QStyle,
+    QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSizePolicy,
+    QSlider, QStackedWidget, QStyle,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from .burn import DEFAULT_FONT, FONTS, encode, preview, save_ass, video_size
@@ -35,6 +36,10 @@ COLOURS = {
 MINE = ("Mine 1", "Mine 2")  # looks the user can change
 MOVEMENTS = [("None", "none"), ("Colour the spoken word", "karaoke"), ("Words pop up", "pop")]
 SIZES = [("Small", 14), ("Medium", 18), ("Large", 23)]
+TITLE_SIZES = [("Small", 24), ("Medium", 32), ("Large", 42)]  # in the same order as SIZES
+TITLE_PLACES = [("Top", 15), ("Middle", 50), ("Bottom", 85)]
+EDGES = [("None", "none"), ("Outline", "outline"), ("Shadow", "shadow")]
+TITLE_SECONDS = 2.5
 PLACES = [("Bottom", "bottom"), ("Middle", "center"), ("Top", "top")]
 
 
@@ -226,6 +231,8 @@ class Window(QWidget):
         self.original = []       # cues as recognised
         self.cues = []           # cues with the user's corrections
         self.unsaved = False
+        self.title_ready = False  # the title page has been prepared for this video
+        self.title_loading = False
 
         self.preview_timer = QTimer(self, singleShot=True, interval=200)
         self.preview_timer.timeout.connect(self._render_preview)
@@ -243,7 +250,7 @@ class Window(QWidget):
     # ---------------------------------------------------------------- pages
 
     def _step_bar(self):
-        """The three steps at the top, which also lead to their pages."""
+        """The four steps at the top, which also lead to their pages."""
         self.interface = combo([(name, code) for code, name in INTERFACE_LANGUAGES.items()],
                                interface_language())
         self.interface.setToolTip("Language / Sprache")
@@ -254,7 +261,8 @@ class Window(QWidget):
         self.steps = []
         bold = QFont(self.font())
         bold.setBold(True)
-        for number, title in enumerate(("Choose a video", "Check the text", "Pick a look"), 1):
+        for number, title in enumerate(("Choose a video", "Check the text", "Pick a look",
+                                           "Add a title"), 1):
             if number > 1:
                 row.addWidget(QLabel("›"))
             button = QPushButton(f"{number}. {tr(title)}", flat=True, checkable=True, autoExclusive=True)
@@ -283,6 +291,7 @@ class Window(QWidget):
         set_interface_language(code)
         window = Window()
         window.restoreGeometry(self.saveGeometry())
+        window.resize(self.width(), self.height())  # not every platform restores the size
         window.task.setCurrentIndex(self.task.currentIndex())
         window.more.setChecked(self.more.isChecked())
         if self.video:
@@ -293,6 +302,8 @@ class Window(QWidget):
                 if cue is not self.original[row]:
                     window.table.item(row, 2).setText(cue["text"])
             window.unsaved = self.unsaved
+            if self.title_ready:
+                window._copy_title(self)
             window.table.setCurrentCell(self.table.currentRow(), 2)
             window._show_step(self.step)
         window.show()
@@ -348,6 +359,7 @@ class Window(QWidget):
         self.panels = QStackedWidget()
         self.panels.addWidget(self._text_panel())
         self.panels.addWidget(self._look_panel())
+        self.panels.addWidget(self._title_panel())
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -473,8 +485,8 @@ class Window(QWidget):
         form.labelForField(opacity).setBuddy(self.opacity)
         back = QPushButton(tr("Back to the text"))
         back.clicked.connect(lambda: self._show_step(2))
-        save = QPushButton(tr("Save video…"))
-        save.clicked.connect(self._ask_where_to_save)
+        forward = QPushButton(tr("Next: add a title"))
+        forward.clicked.connect(lambda: self._show_step(4))
 
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -485,8 +497,179 @@ class Window(QWidget):
         layout.addWidget(self.more)
         layout.addWidget(own_look)
         layout.addStretch()
+        layout.addLayout(self._buttons(back, forward))
+        return panel
+
+    # ---------------------------------------------------------------- 4. title
+
+    def _title_panel(self):
+        stored = self.settings.value
+        self.title_on = QCheckBox(tr("Show a title at the start"))
+        self.title_on.setChecked(stored("title_on", True, type=bool))
+        self.title_text = QPlainTextEdit(tabChangesFocus=True)
+        self.title_text.setAcceptDrops(False)  # a video dropped here is meant for the window
+        self.title_text.setFixedHeight(QFontMetrics(self.font()).lineSpacing() * 3 + 14)
+        self.title_font = QFontComboBox()
+        self.title_size = QSlider(Qt.Orientation.Horizontal, minimum=12, maximum=64)
+        self.title_colour = ColourButton(tr("Colour of the title"))
+        self.title_place = QSlider(Qt.Orientation.Horizontal, minimum=5, maximum=95)
+        self.title_edge = combo(EDGES, "outline")
+        self.title_edge_colour = ColourButton(tr("Colour of the outline or shadow"))
+        self.title_edge_width = QSlider(Qt.Orientation.Horizontal, minimum=1, maximum=12)
+        self.edge_width_label = QLabel()
+
+        options = QWidget()
+        form = QFormLayout(options)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow(tr("&Text:"), self.title_text)
+        form.addRow(tr("&Font:"), self.title_font)
+        size_row = self._steps_and_slider(TITLE_SIZES, self.title_size)
+        form.addRow(tr("Si&ze:"), size_row)
+        form.labelForField(size_row).setBuddy(self.title_size)
+        form.addRow(tr("&Colour:"), self.title_colour)
+        place_row = self._steps_and_slider(TITLE_PLACES, self.title_place)
+        form.addRow(tr("&Position:"), place_row)
+        form.labelForField(place_row).setBuddy(self.title_place)
+        form.addRow(tr("&Edge:"), self.title_edge)
+        form.addRow(tr("Edge colour:"), self.title_edge_colour)
+        form.addRow(self.edge_width_label, self.title_edge_width)
+        self.title_on.toggled.connect(options.setEnabled)
+        options.setEnabled(self.title_on.isChecked())
+
+        # where the font, size and colours come from for each new video
+        self.title_from_look = QRadioButton(tr("the subtitle look"))
+        from_last = QRadioButton(tr("the last used title style"))
+        (self.title_from_look if stored("title_source", "look") == "look" else from_last).setChecked(True)
+        source = QHBoxLayout()
+        source.addWidget(QLabel(tr("Start the title with:")))
+        source.addWidget(self.title_from_look)
+        source.addWidget(from_last)
+        source.addStretch()
+
+        self.title_on.toggled.connect(self._title_switched)
+        self.title_text.textChanged.connect(self.preview_timer.start)
+        self.title_font.currentFontChanged.connect(lambda _: self._title_changed())
+        for widget in (self.title_size, self.title_place, self.title_edge_width):
+            widget.valueChanged.connect(lambda _: self._title_changed())
+        self.title_edge.currentIndexChanged.connect(lambda _: self._title_changed())
+        for button in (self.title_colour, self.title_edge_colour):
+            button.changed.connect(self._title_changed)
+        self.title_from_look.toggled.connect(self._title_source_changed)
+        self._load_title_style()
+
+        back = QPushButton(tr("Back to the look"))
+        back.clicked.connect(lambda: self._show_step(3))
+        save = QPushButton(tr("Save video…"))
+        save.clicked.connect(self._ask_where_to_save)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        layout.addWidget(self.title_on)
+        layout.addWidget(options)
+        layout.addStretch()
+        layout.addLayout(source)
         layout.addLayout(self._buttons(back, save))
         return panel
+
+    @staticmethod
+    def _steps_and_slider(steps, slider):
+        """Buttons for the usual values, and a slider for everything in between."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        buttons = []
+        for label, value in steps:
+            button = QPushButton(tr(label), checkable=True)
+            button.clicked.connect(lambda _, value=value: slider.setValue(value))
+            buttons.append((button, value))
+            row.addWidget(button)
+        row.addWidget(slider, 1)
+
+        def mark(current):
+            for button, value in buttons:
+                button.setChecked(value == current)
+        slider.valueChanged.connect(mark)
+        return row
+
+    def _load_title_style(self):
+        """Font, size, colours, position and edge: the last used ones, or those of the look."""
+        stored = self.settings.value
+        self.title_loading = True
+        if self.title_from_look.isChecked():
+            text, background, _ = self._colours()
+            font = self.font_box.currentFont().family()
+            size = TITLE_SIZES[max(self.size.currentIndex(), 0)][1]
+            colour, edge_colour = text[:7], background[:7]
+        else:
+            font, size = stored("title_font", DEFAULT_FONT), int(stored("title_size", 32))
+            colour, edge_colour = stored("title_colour", "#FFFFFF"), stored("title_edge_colour", "#1B2A4A")
+        families = QFontDatabase.families()
+        self.title_font.setCurrentFont(QFont(font if font in families else QFontInfo(self.font()).family()))
+        self.title_size.setValue(size)
+        self.title_colour.set_colour(colour)
+        self.title_edge_colour.set_colour(edge_colour)
+        self.title_place.setValue(int(stored("title_position", 50)))
+        self.title_edge.setCurrentIndex(max(self.title_edge.findData(stored("title_edge", "outline")), 0))
+        self.title_edge_width.setValue(int(stored("title_edge_width", 4)))
+        self.title_loading = False
+        self._title_changed(by_hand=False)
+
+    def _prepare_title(self):
+        """Fill in the title page for a new video."""
+        self._load_title_style()
+        self.title_text.setPlainText(filename(self.video))
+        self.title_ready = True
+
+    def _copy_title(self, other):
+        """Take over the title page of another window, e.g. after a language switch."""
+        self.title_loading = True
+        self.title_on.setChecked(other.title_on.isChecked())
+        self.title_text.setPlainText(other.title_text.toPlainText())
+        self.title_font.setCurrentFont(other.title_font.currentFont())
+        for mine, theirs in ((self.title_size, other.title_size), (self.title_place, other.title_place),
+                             (self.title_edge_width, other.title_edge_width)):
+            mine.setValue(theirs.value())
+        self.title_edge.setCurrentIndex(other.title_edge.currentIndex())
+        self.title_colour.set_colour(other.title_colour.colour)
+        self.title_edge_colour.set_colour(other.title_edge_colour.colour)
+        self.title_loading = False
+        self.title_ready = True
+        self._title_changed(by_hand=False)
+
+    def _title_changed(self, by_hand=True):
+        if self.title_loading:
+            return
+        edge = self.title_edge.currentData()
+        self.edge_width_label.setText(tr("Distance:") if edge == "shadow" else tr("Thickness:"))
+        for widget in (self.title_edge_colour, self.title_edge_width, self.edge_width_label):
+            widget.setEnabled(edge != "none")
+        if by_hand:  # remembered as the last used title style
+            for key, value in (("font", self.title_font.currentFont().family()),
+                               ("size", self.title_size.value()), ("colour", self.title_colour.colour),
+                               ("position", self.title_place.value()), ("edge", edge),
+                               ("edge_colour", self.title_edge_colour.colour),
+                               ("edge_width", self.title_edge_width.value())):
+                self.settings.setValue(f"title_{key}", value)
+        self.preview_timer.start()
+
+    def _title_switched(self, on):
+        self.settings.setValue("title_on", on)
+        self.preview_timer.start()
+
+    def _title_source_changed(self):
+        self.settings.setValue("title_source", "look" if self.title_from_look.isChecked() else "last")
+        self._load_title_style()  # show the choice at once
+
+    def _title(self):
+        """The title as write_ass expects it, or None."""
+        text = self.title_text.toPlainText().strip()
+        if not self.title_on.isChecked() or not self.title_ready or not text:
+            return None
+        return {"text": text, "font": self.title_font.currentFont().family(),
+                "size": self.title_size.value(), "colour": hex2ass(self.title_colour.colour),
+                "position": self.title_place.value(), "edge": self.title_edge.currentData(),
+                "edge_colour": hex2ass(self.title_edge_colour.colour),
+                "edge_width": self.title_edge_width.value() / 2, "duration": TITLE_SECONDS}
 
     def _buttons(self, back, forward):
         """The bottom row: going back on the left, the main action on the right."""
@@ -507,6 +690,8 @@ class Window(QWidget):
         self.step = step
         self._stop_sound()
         self.pages.setCurrentIndex(0 if step == 1 else 2)
+        if step == 4 and not self.title_ready:
+            self._prepare_title()
         if step > 1:
             self.panels.setCurrentIndex(step - 2)
             self.preview_timer.start()
@@ -576,6 +761,7 @@ class Window(QWidget):
             self._show_step(1)
         self.duration = float(info["format"]["duration"])
         self.video = path
+        self.title_ready = False  # the title starts afresh for each video
         self.settings.setValue("folder", os.path.dirname(path))
         self.drop.set_video(path, self.duration)
         if self.still_job:
@@ -816,7 +1002,7 @@ class Window(QWidget):
             self.settings.setValue(key, value)
         self.preview_timer.start()
 
-    def _save_subtitles(self, name, cues):
+    def _save_subtitles(self, name, cues, title=None):
         text, background, highlight = map(hex2ass, self._colours())
         style = {
             "font": self.font_box.currentFont().family(), "font_size": self.size.currentData(),
@@ -824,7 +1010,7 @@ class Window(QWidget):
             "alignment": POSITIONS[self.place.currentData()]}
         path = os.path.join(self.files.name, name)
         save_ass(self.video, [c for c in cues if c["text"].strip()], path, style,
-                 self.movement.currentData())
+                 self.movement.currentData(), title)
         return path
 
     def _render_preview(self):
@@ -832,10 +1018,14 @@ class Window(QWidget):
             return
         if self.preview_job:  # still busy with the previous one
             return self.preview_timer.start()
-        cue = self.cues[max(self.table.currentRow(), 0)]
-        # the moment at which the whole line is visible, animations included
-        time = min(max(cue["end"], cue["start"] + 0.2), max(self.duration - 0.2, 0))
-        subtitles = self._save_subtitles("preview.ass", [{**cue, "end": cue["end"] + 1}])
+        if self.step == 4:  # the title fully visible, with the subtitles of that moment
+            time = min(1.0, self.duration / 2)
+            subtitles = self._save_subtitles("preview.ass", self.cues, self._title())
+        else:
+            cue = self.cues[max(self.table.currentRow(), 0)]
+            # the moment at which the whole line is visible, animations included
+            time = min(max(cue["end"], cue["start"] + 0.2), max(self.duration - 0.2, 0))
+            subtitles = self._save_subtitles("preview.ass", [{**cue, "end": cue["end"] + 1}])
         self.preview_job = Job(self, preview(self.video, time, subtitles).compile()
                                + ["-loglevel", "error"])
         self.preview_job.done.connect(self._preview_ready)
@@ -865,7 +1055,7 @@ class Window(QWidget):
         self.target = path
         # an unfinished video must not look like a finished one, or replace one
         self.unfinished = os.path.join(os.path.dirname(path), f".{filename(path)}.unfinished.mp4")
-        command = encode(self.video, self._save_subtitles("final.ass", self.cues),
+        command = encode(self.video, self._save_subtitles("final.ass", self.cues, self._title()),
                          self.unfinished, preset="veryfast").compile(overwrite_output=True)
         self._show_busy(tr("Saving the video…"), 0)
         self.job = Job(self, command + ["-loglevel", "error", "-progress", "pipe:1"], by_line=True)
@@ -879,7 +1069,7 @@ class Window(QWidget):
 
     def _saved(self, ok, _, errors):
         self.job = None
-        self._show_step(3)
+        self._show_step(4)
         if ok:
             try:
                 os.replace(self.unfinished, self.target)
