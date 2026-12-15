@@ -32,6 +32,7 @@ COLOURS = {
     "Light": ("#1A1A1A", "#FFFFFFDD", "#C1121F"),
     "Ocean": ("#FFFFFF", "#0B3C5DCC", "#FFD23F"),
 }
+MINE = ("Mine 1", "Mine 2")  # looks the user can change
 MOVEMENTS = [("None", "none"), ("Colour the spoken word", "karaoke"), ("Words pop up", "pop")]
 SIZES = [("Small", 14), ("Medium", 18), ("Large", 23)]
 PLACES = [("Bottom", "bottom"), ("Middle", "center"), ("Top", "top")]
@@ -178,6 +179,16 @@ class ColourButton(QPushButton):
             self.changed.emit()
 
 
+def add_bundled_fonts():
+    """Make the fonts that come with the program available, for the subtitles only.
+    Only once, as every change refreshes the font lists of all windows."""
+    if not getattr(add_bundled_fonts, "done", False):
+        for name in sorted(os.listdir(FONTS)):
+            if name.endswith((".ttf", ".otf")):
+                QFontDatabase.addApplicationFont(os.path.join(FONTS, name))
+        add_bundled_fonts.done = True
+
+
 def combo(choices, current):
     box = QComboBox()
     for label, value in choices:
@@ -208,6 +219,7 @@ class Window(QWidget):
         self.video = None
         self.job = None          # recognition or saving
         self.still_job = None    # picture of the chosen video
+        self.closed = False
         self.preview_job = None
         self.sound_job = None
         self.playing_row = None
@@ -378,12 +390,19 @@ class Window(QWidget):
         for i, (name, (text, background, _)) in enumerate(COLOURS.items()):
             button = QPushButton(tr(name), checkable=True)
             button.setProperty("look", name)
-            button.setStyleSheet(
-                f"QPushButton {{ color: {text}; background: {background[:7]}; font-weight: bold;"
-                "  border: 3px solid transparent; border-radius: 8px; padding: 12px; }"
-                "QPushButton:checked { border-color: palette(highlight); }")
+            self._paint_tile(button, (text, background))
             self.colour_set.addButton(button)
             colours.addWidget(button, i // 2, i % 2)
+        colours.addWidget(QLabel(tr("Mine:")), 2, 0, 1, 2)
+        self.mine = [tuple(stored(f"mine{i}", "").split()) for i in (1, 2)]
+        self.mine_buttons = []
+        for i, name in enumerate(MINE):
+            button = QPushButton(checkable=True)
+            button.setProperty("look", name)
+            self.colour_set.addButton(button)
+            self.mine_buttons.append(button)
+            colours.addWidget(button, 3, i)
+            self._paint_mine(i)
         self.movement = combo(MOVEMENTS, stored("movement", "pop"))
         self.size = combo(SIZES, int(stored("size", 18)))
         self.place = combo(PLACES, stored("place", "bottom"))
@@ -396,10 +415,7 @@ class Window(QWidget):
         for widget in (QLabel(tr("See-through")), self.opacity, QLabel(tr("Solid")), self.opacity_text):
             opacity.addWidget(widget)
 
-        # the fonts that come with the program, for the subtitles only
-        for name in sorted(os.listdir(FONTS)):
-            if name.endswith((".ttf", ".otf")):
-                QFontDatabase.addApplicationFont(os.path.join(FONTS, name))
+        add_bundled_fonts()
         self.font_box = QFontComboBox()
         families = QFontDatabase.families()
         wanted = stored("font", DEFAULT_FONT)
@@ -414,6 +430,15 @@ class Window(QWidget):
         own.addRow(tr("Text:"), self.text_colour)
         own.addRow(tr("Background:"), self.box_colour)
         own.addRow(tr("Spoken word:"), self.spoken_colour)
+        # where changes to the colours are kept
+        self.kept = QLabel(wordWrap=True)
+        self.keep_buttons = [QPushButton(tr(name)) for name in MINE]
+        kept = QHBoxLayout()
+        kept.addWidget(self.kept, 1)
+        for i, button in enumerate(self.keep_buttons):
+            button.clicked.connect(lambda _, i=i: self._keep_in(i, ask=True))
+            kept.addWidget(button)
+        own.addRow(kept)
         self.more = QToolButton(text=tr("My own colours and font"), checkable=True, autoRaise=True,
                                 toolButtonStyle=Qt.ToolButtonStyle.ToolButtonTextBesideIcon,
                                 arrowType=Qt.ArrowType.RightArrow)
@@ -421,13 +446,18 @@ class Window(QWidget):
         self.more.toggled.connect(lambda on: self.more.setArrowType(
             Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow))
 
-        self.colour_set.buttonClicked.connect(
-            lambda button: self._set_colours(COLOURS[button.property("look")]))
+        self.colour_set.buttonClicked.connect(self._tile_clicked)
         last = tuple(stored("colours", "").split())
         last = last if len(last) == 3 else COLOURS["Gold"]
+        look = stored("look")
+        if look is None:  # settings of an earlier version: find the look by its colours
+            look = next((name for name, colours in COLOURS.items()
+                         if [c[:7] for c in colours] == [c[:7] for c in last]), "")
         for button in self.colour_set.buttons():
-            button.setChecked([c[:7] for c in COLOURS[button.property("look")]] == [c[:7] for c in last])
+            button.setChecked(button.property("look") == look and (look not in MINE
+                              or len(self.mine[MINE.index(look)]) == 3))
         self._set_colours(last)
+        self._update_kept()
 
         for box in (self.movement, self.size, self.place, self.font_box):
             box.currentIndexChanged.connect(lambda *_: self._look_changed())
@@ -701,15 +731,83 @@ class Window(QWidget):
                 self.spoken_colour.colour)
 
     def _colours_changed(self):
-        self.settings.setValue("colours", " ".join(self._colours()))
+        colours = self._colours()
+        self.settings.setValue("colours", " ".join(colours))
+        look = self._selected_look()
+        if look in MINE:  # a changeable look changes along
+            self._store_mine(MINE.index(look), colours)
         self.preview_timer.start()
 
     def _own_colours(self):
-        self.colour_set.setExclusive(False)  # otherwise one button has to stay selected
-        for button in self.colour_set.buttons():
-            button.setChecked(False)
-        self.colour_set.setExclusive(True)
+        """A colour was chosen by hand."""
+        if self._selected_look() not in MINE:  # no longer one of the fixed looks
+            self.colour_set.setExclusive(False)  # otherwise one button has to stay selected
+            for button in self.colour_set.buttons():
+                button.setChecked(False)
+            self.colour_set.setExclusive(True)
         self._colours_changed()
+        self._update_kept()
+
+    def _selected_look(self):
+        button = self.colour_set.checkedButton()
+        return button.property("look") if button else None
+
+    def _tile_clicked(self, button):
+        look = button.property("look")
+        if look in COLOURS:
+            self._set_colours(COLOURS[look])
+        elif len(self.mine[MINE.index(look)]) == 3:
+            self._set_colours(self.mine[MINE.index(look)])
+        else:  # an empty one starts with the colours shown
+            self._keep_in(MINE.index(look))
+            self.more.setChecked(True)
+        self._update_kept()
+
+    def _keep_in(self, i, ask=False):
+        """Keep the colours shown as one of the changeable looks, and select it."""
+        if ask and len(self.mine[i]) == 3 and QMessageBox.question(
+                self, "Auto Subtitle", tr("Replace “{name}” with these colours?").format(
+                    name=tr(MINE[i]))) != QMessageBox.StandardButton.Yes:
+            return
+        self._store_mine(i, self._colours())
+        self.mine_buttons[i].setChecked(True)
+        self._update_kept()
+
+    def _store_mine(self, i, colours):
+        self.mine[i] = tuple(colours)
+        self.settings.setValue(f"mine{i + 1}", " ".join(colours))
+        self._paint_mine(i)
+
+    def _update_kept(self):
+        """Say where changes to the colours are kept."""
+        look = self._selected_look()
+        self.settings.setValue("look", look or "")
+        if look in MINE:
+            self.kept.setText(tr("Changes are kept in “{name}”.").format(name=tr(look)))
+        else:
+            self.kept.setText("" if look else tr("Not kept as a look. Keep in:"))
+        self.kept.setVisible(bool(self.kept.text()))
+        for button in self.keep_buttons:
+            button.setVisible(look is None)
+
+    @staticmethod
+    def _paint_tile(button, colours):
+        text, background = colours[0], colours[1][:7]
+        button.setStyleSheet(
+            f"QPushButton {{ color: {text}; background: {background}; font-weight: bold;"
+            "  border: 3px solid transparent; border-radius: 8px; padding: 12px; }"
+            "QPushButton:checked { border-color: palette(highlight); }")
+
+    def _paint_mine(self, i):
+        button = self.mine_buttons[i]
+        if len(self.mine[i]) == 3:
+            button.setText(tr(MINE[i]))
+            self._paint_tile(button, self.mine[i])
+        else:
+            button.setText(f"+ {tr(MINE[i])}")
+            button.setStyleSheet(
+                "QPushButton { border: 2px dashed palette(mid); border-radius: 8px; padding: 13px; }"
+                "QPushButton:hover, QPushButton:focus { border-color: palette(highlight); }")
 
     def _look_changed(self):
         for key, value in (("movement", self.movement.currentData()), ("size", self.size.currentData()),
@@ -730,7 +828,7 @@ class Window(QWidget):
         return path
 
     def _render_preview(self):
-        if not self.cues or self.pages.currentIndex() == 0:
+        if self.closed or not self.cues or self.pages.currentIndex() == 0:
             return
         if self.preview_job:  # still busy with the previous one
             return self.preview_timer.start()
@@ -813,6 +911,8 @@ class Window(QWidget):
         if self.job:
             self.cancel()
         self._stop_sound()
+        self.closed = True  # its files are about to be deleted
+        self.preview_timer.stop()
         for job in (self.preview_job, self.still_job):
             if job:
                 job.cancel()
