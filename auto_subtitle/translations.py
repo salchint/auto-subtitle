@@ -120,6 +120,24 @@ TEXTS = {"de": {
     "Start the title with:": "Titel beginnen mit:",
     "the subtitle look": "dem Aussehen der Untertitel",
     "the last used title style": "dem zuletzt verwendeten Titelstil",
+    # 5. enhance
+    "Enhance": "Verbessern",
+    "Next: enhance": "Weiter: Verbessern",
+    "Back to the title": "Zurück zum Titel",
+    "Even out the volume": "Lautstärke angleichen",
+    "Makes quiet videos louder and loud ones quieter, to the level that is usual on phones "
+    "(−16\u00a0LUFS).":
+        "Macht leise Videos lauter und laute leiser, auf den Pegel, der auf Handys üblich ist "
+        "(−16\u00a0LUFS).",
+    "Reduce background noise": "Hintergrundgeräusche verringern",
+    "Lowers steady noise such as wind, hum or traffic. Voices may sound a little thinner.":
+        "Dämpft gleichmäßige Geräusche wie Wind, Brummen oder Verkehr. Stimmen können etwas "
+        "dünner klingen.",
+    "Listen to {seconds} seconds": "{seconds} Sekunden anhören",
+    "Plays the start of the speech as it will sound.":
+        "Spielt den Anfang der Sprache so ab, wie er klingen wird.",
+    "Measuring the volume…": "Die Lautstärke wird gemessen…",
+    "The sound could not be measured.": "Der Ton konnte nicht gemessen werden.",
     # saving
     "Save the video with subtitles": "Video mit Untertiteln speichern",
     "{name} with subtitles": "{name} mit Untertiteln",

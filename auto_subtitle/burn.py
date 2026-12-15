@@ -4,6 +4,7 @@ import os
 import ffmpeg
 
 from .ass import write_ass
+from .enhance import LOUDNESS, audio_filters
 from .utils import LEGACY_ALIGNMENT
 
 # Supported video encoders and their default CRF (visually near-lossless)
@@ -19,7 +20,8 @@ DEFAULT_FONT = "Patrick Hand"
 
 def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
             animation: str = "none", video_codec: str = "libx264", crf: int = None,
-            preset: str = "medium", title: dict = None):
+            preset: str = "medium", title: dict = None, loudness: float = None,
+            denoise: bool = False):
     """Write a copy of the video at `path` with the subtitles drawn into it."""
     if animation == "none" and not title:
         subtitles, options = srt_path, {"force_style": force_style(style)}
@@ -27,7 +29,8 @@ def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
         # animations and the title need styling that only the ASS format offers
         subtitles, options = os.path.splitext(srt_path)[0] + ".ass", {}
         save_ass(path, cues, subtitles, style, animation, title)
-    encode(path, subtitles, out_path, video_codec, crf, preset, **options).run(
+    filters = audio_filters(path, denoise, loudness is not None, loudness or LOUDNESS)
+    encode(path, subtitles, out_path, video_codec, crf, preset, filters, **options).run(
         quiet=True, overwrite_output=True)
 
 
@@ -46,7 +49,7 @@ def duration(path: str) -> float:
 
 
 def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264",
-           crf: int = None, preset: str = "medium", **options):
+           crf: int = None, preset: str = "medium", audio_filters: list = None, **options):
     """The ffmpeg command that draws a subtitle file into a video (not yet run)."""
     video = ffmpeg.input(path)
     output_args = {
@@ -62,8 +65,13 @@ def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264
     audio_codecs = [s["codec_name"] for s in ffmpeg.probe(path)["streams"]
                     if s["codec_type"] == "audio"]
     if audio_codecs:
-        streams.append(video.audio)
-        if all(codec in MP4_AUDIO_CODECS for codec in audio_codecs):
+        audio = video.audio
+        for name, arguments in audio_filters or []:
+            audio = audio.filter(name, **arguments)
+        streams.append(audio)
+        if audio_filters:  # changed sound has to be encoded again
+            output_args.update(acodec="aac", audio_bitrate="192k")
+        elif all(codec in MP4_AUDIO_CODECS for codec in audio_codecs):
             output_args["acodec"] = "copy"
         else:
             # e.g. PCM or Vorbis audio can't go into an .mp4 as-is
@@ -106,3 +114,4 @@ def video_size(path: str):
     if abs(int(float(rotation))) % 180 == 90:
         width, height = height, width
     return width, height
+

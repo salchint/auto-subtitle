@@ -58,7 +58,7 @@ sudo apt install libxcb-cursor0  # on Ubuntu and its variants
 auto_subtitle_gui
 ```
 
-It leads through four steps: choose a video, check and correct the text, pick a look, and add a title. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
+It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance the sound. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
 
 ### Installation package for Ubuntu
 
@@ -135,6 +135,17 @@ For example, white text on a semi-transparent black box at the top:
 - `--title_shadow_colour` (default black), `--title_shadow_distance` (default `2`); the shadow is slightly blurred and 80% opaque
 
 In the window, step 4 offers the same choices. The title's font, size and colours start either from the subtitle look or from the last used title style, which can be chosen at the bottom of that step.
+
+### Sound
+
+Both options re-encode the sound as AAC (192 kbit/s); without them, it is copied unchanged.
+
+- `--loudness` – evens out the volume to this loudness, e.g. `-16` LUFS, which is usual for speech on phones. The loudness is measured first; if the peaks allow, the volume is changed by one constant amount, otherwise ffmpeg's `loudnorm` adjusts it as it goes. Peaks are kept below −1.5 dBTP.
+- `--reduce_noise true` – lowers steady background noise such as wind, hum or traffic (ffmpeg's `afftdn`).
+
+      auto_subtitle video.mp4 --loudness -16 --reduce_noise true
+
+In the window, step 5 offers both as switches, and plays 8.1 seconds of the sound as it will be saved.
 
 ### Video quality
 

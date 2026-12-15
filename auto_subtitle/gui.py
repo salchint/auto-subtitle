@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from .burn import DEFAULT_FONT, FONTS, encode, preview, save_ass, video_size
+from .enhance import audio_filter_text
 from .translations import (
     INTERFACE_LANGUAGES, interface_language, language_name, set_interface_language, tr)
 from .utils import LANGUAGES, POSITIONS, filename, hex2ass, retype_cue, split_segments
@@ -40,6 +41,7 @@ TITLE_SIZES = [("Small", 24), ("Medium", 32), ("Large", 42)]  # in the same orde
 TITLE_PLACES = [("Top", 15), ("Middle", 50), ("Bottom", 85)]
 EDGES = [("None", "none"), ("Outline", "outline"), ("Shadow", "shadow")]
 TITLE_SECONDS = 2.5
+LISTEN_SECONDS = 8.1  # how much of the enhanced sound the preview plays
 PLACES = [("Bottom", "bottom"), ("Middle", "center"), ("Top", "top")]
 
 
@@ -217,7 +219,7 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Auto Subtitle")
-        self.resize(960, 680)
+        self.resize(1000, 680)
         self.setAcceptDrops(True)
         self.settings = QSettings("auto_subtitle", "auto_subtitle")
         self.files = tempfile.TemporaryDirectory(prefix="auto_subtitle_")
@@ -233,6 +235,8 @@ class Window(QWidget):
         self.unsaved = False
         self.title_ready = False  # the title page has been prepared for this video
         self.title_loading = False
+        self.audio = {}          # audio filters by (video, reduce noise, even out volume)
+        self.audio_job = None    # measuring the sound for listening
 
         self.preview_timer = QTimer(self, singleShot=True, interval=200)
         self.preview_timer.timeout.connect(self._render_preview)
@@ -250,7 +254,7 @@ class Window(QWidget):
     # ---------------------------------------------------------------- pages
 
     def _step_bar(self):
-        """The four steps at the top, which also lead to their pages."""
+        """The five steps at the top, which also lead to their pages."""
         self.interface = combo([(name, code) for code, name in INTERFACE_LANGUAGES.items()],
                                interface_language())
         self.interface.setToolTip("Language / Sprache")
@@ -262,7 +266,7 @@ class Window(QWidget):
         bold = QFont(self.font())
         bold.setBold(True)
         for number, title in enumerate(("Choose a video", "Check the text", "Pick a look",
-                                           "Add a title"), 1):
+                                           "Add a title", "Enhance"), 1):
             if number > 1:
                 row.addWidget(QLabel("›"))
             button = QPushButton(f"{number}. {tr(title)}", flat=True, checkable=True, autoExclusive=True)
@@ -360,6 +364,7 @@ class Window(QWidget):
         self.panels.addWidget(self._text_panel())
         self.panels.addWidget(self._look_panel())
         self.panels.addWidget(self._title_panel())
+        self.panels.addWidget(self._enhance_panel())
         page = QWidget()
         layout = QHBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -559,8 +564,8 @@ class Window(QWidget):
 
         back = QPushButton(tr("Back to the look"))
         back.clicked.connect(lambda: self._show_step(3))
-        save = QPushButton(tr("Save video…"))
-        save.clicked.connect(self._ask_where_to_save)
+        forward = QPushButton(tr("Next: enhance"))
+        forward.clicked.connect(lambda: self._show_step(5))
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -569,8 +574,104 @@ class Window(QWidget):
         layout.addWidget(options)
         layout.addStretch()
         layout.addLayout(source)
+        layout.addLayout(self._buttons(back, forward))
+        return panel
+
+    # ------------------------------------------------------------- 5. enhance
+
+    def _enhance_panel(self):
+        stored = self.settings.value
+        self.normalise = QCheckBox(tr("Even out the volume"))
+        self.normalise.setChecked(stored("enhance_volume", True, type=bool))
+        self.denoise = QCheckBox(tr("Reduce background noise"))
+        self.denoise.setChecked(stored("enhance_noise", False, type=bool))
+        self.listen = QPushButton(tr("Listen to {seconds} seconds").format(
+            seconds=QLocale(interface_language()).toString(LISTEN_SECONDS, "g", 3)))
+        self.listen.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.listen.clicked.connect(self._listen_enhanced)
+        for box, key in ((self.normalise, "enhance_volume"), (self.denoise, "enhance_noise")):
+            box.toggled.connect(lambda on, key=key: self.settings.setValue(key, on))
+            box.toggled.connect(lambda _: self._stop_sound())  # what plays is no longer chosen
+
+        def explanation(text):
+            label = QLabel(text, wordWrap=True)
+            label.setContentsMargins(26, 0, 0, 6)  # below the text of the check box
+            label.setStyleSheet("color: palette(placeholder-text);")
+            return label
+        back = QPushButton(tr("Back to the title"))
+        back.clicked.connect(lambda: self._show_step(4))
+        save = QPushButton(tr("Save video…"))
+        save.clicked.connect(self._ask_where_to_save)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(self.normalise)
+        layout.addWidget(explanation(tr(
+            "Makes quiet videos louder and loud ones quieter, to the level that is usual on phones "
+            "(−16\u00a0LUFS).")))
+        layout.addWidget(self.denoise)
+        layout.addWidget(explanation(tr(
+            "Lowers steady noise such as wind, hum or traffic. Voices may sound a little thinner.")))
+        layout.addSpacing(8)
+        layout.addWidget(self.listen, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(explanation(tr("Plays the start of the speech as it will sound.")))
+        layout.addStretch()
         layout.addLayout(self._buttons(back, save))
         return panel
+
+    def _with_audio(self, then, saving=False):
+        """Call then(filters) with the audio filters for the chosen enhancements,
+        once they are known: evening out the volume needs measuring first."""
+        key = (self.video, self.denoise.isChecked(), self.normalise.isChecked())
+        if key in self.audio or not any(key[1:]):
+            return then(self.audio.get(key, []))
+        job = Job(self, [sys.executable, "-m", "auto_subtitle.enhance", self.video,
+                         *("1" if on else "0" for on in key[1:])])
+
+        def done(ok, output, errors):
+            if saving:
+                self.job = None
+            else:
+                self.audio_job = None
+            if not ok:
+                if saving:
+                    self._show_step(self.step)
+                    self._problem(tr("The sound could not be measured."), errors)
+                return self._stop_sound()
+            self.audio[key] = [tuple(f) for f in json.loads(output)]
+            then(self.audio[key])
+        job.done.connect(done)
+        if saving:
+            self.job = job
+        else:
+            self.audio_job = job
+
+    def _listen_enhanced(self):
+        """Play the start of the speech with the enhancements, or stop."""
+        playing = self.playing_row == "enhanced"
+        self._stop_sound()
+        if playing:
+            return
+        self.playing_row = "enhanced"
+        self._set_play_icon("enhanced", QStyle.StandardPixmap.SP_MediaStop)
+        self._with_audio(self._play_enhanced)
+
+    def _play_enhanced(self, filters):
+        if self.playing_row != "enhanced":  # stopped while measuring
+            return
+        spoken = [cue for cue in self.cues if cue["text"].strip()]
+        start = max(spoken[0]["start"] - 0.2, 0) if spoken else 0
+        start = max(min(start, self.duration - LISTEN_SECONDS), 0)
+        length = LISTEN_SECONDS
+        if any(name == "loudnorm" for name, _ in filters):
+            # loudnorm holds back 3 seconds, which ffplay drops at the end:
+            # read further and cut the sound itself to the length
+            filters, length = [*filters, ("atrim", {"duration": length})], length + 3.5
+        self.sound_job = Job(self, [
+            "ffplay", "-nodisp", "-autoexit", "-loglevel", "error", "-vn", "-ss", f"{start:.2f}",
+            "-t", f"{length}", "-i", self.video, *(["-af", audio_filter_text(filters)] if filters else [])])
+        self.sound_job.done.connect(self._stop_sound)
 
     @staticmethod
     def _steps_and_slider(steps, slider):
@@ -690,7 +791,7 @@ class Window(QWidget):
         self.step = step
         self._stop_sound()
         self.pages.setCurrentIndex(0 if step == 1 else 2)
-        if step == 4 and not self.title_ready:
+        if step >= 4 and not self.title_ready:
             self._prepare_title()
         if step > 1:
             self.panels.setCurrentIndex(step - 2)
@@ -837,8 +938,7 @@ class Window(QWidget):
         if self.job:
             self.job.cancel()
             self.job = None
-            if self.step == 3:
-                self._remove_unfinished()
+            self._remove_unfinished()  # if saving was cancelled
         self._show_step(self.step)
 
     # --------------------------------------------------------- 2. check text
@@ -886,13 +986,16 @@ class Window(QWidget):
         self.sound_job.done.connect(self._stop_sound)
 
     def _stop_sound(self):
-        if self.sound_job:
-            self.sound_job.cancel()
+        for job in (self.sound_job, self.audio_job):
+            if job:
+                job.cancel()
+        if self.playing_row is not None:
             self._set_play_icon(self.playing_row, QStyle.StandardPixmap.SP_MediaPlay)
-        self.sound_job = self.playing_row = None
+        self.sound_job = self.audio_job = self.playing_row = None
 
     def _set_play_icon(self, row, icon):
-        self.table.cellWidget(row, 0).setIcon(self.style().standardIcon(icon))
+        button = self.listen if row == "enhanced" else self.table.cellWidget(row, 0)
+        button.setIcon(self.style().standardIcon(icon))
 
     def _may_discard(self):
         if not self.unsaved:
@@ -1018,7 +1121,7 @@ class Window(QWidget):
             return
         if self.preview_job:  # still busy with the previous one
             return self.preview_timer.start()
-        if self.step == 4:  # the title fully visible, with the subtitles of that moment
+        if self.step >= 4:  # the title fully visible, with the subtitles of that moment
             time = min(1.0, self.duration / 2)
             subtitles = self._save_subtitles("preview.ass", self.cues, self._title())
         else:
@@ -1055,8 +1158,14 @@ class Window(QWidget):
         self.target = path
         # an unfinished video must not look like a finished one, or replace one
         self.unfinished = os.path.join(os.path.dirname(path), f".{filename(path)}.unfinished.mp4")
+        if self.normalise.isChecked():
+            self._show_busy(tr("Measuring the volume…"))
+        self._with_audio(self._encode, saving=True)
+
+    def _encode(self, audio_filters):
         command = encode(self.video, self._save_subtitles("final.ass", self.cues, self._title()),
-                         self.unfinished, preset="veryfast").compile(overwrite_output=True)
+                         self.unfinished, preset="veryfast",
+                         audio_filters=audio_filters).compile(overwrite_output=True)
         self._show_busy(tr("Saving the video…"), 0)
         self.job = Job(self, command + ["-loglevel", "error", "-progress", "pipe:1"], by_line=True)
         self.job.line.connect(self._saving_message)
@@ -1069,7 +1178,7 @@ class Window(QWidget):
 
     def _saved(self, ok, _, errors):
         self.job = None
-        self._show_step(4)
+        self._show_step(5)
         if ok:
             try:
                 os.replace(self.unfinished, self.target)
@@ -1092,7 +1201,7 @@ class Window(QWidget):
                 self.target if box.clickedButton() is watch else os.path.dirname(self.target)))
 
     def _remove_unfinished(self):
-        if os.path.exists(self.unfinished):
+        if getattr(self, "unfinished", None) and os.path.exists(self.unfinished):
             os.remove(self.unfinished)
 
     def closeEvent(self, event):

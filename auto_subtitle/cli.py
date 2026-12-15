@@ -123,6 +123,14 @@ def main():
     title.add_argument("--title_shadow_distance", type=float, default=2,
                        help="distance of the shadow, measured like --font_size")
 
+    sound = parser.add_argument_group("sound", "changing the sound re-encodes it as AAC")
+    sound.add_argument("--loudness", type=float, default=None, metavar="LUFS",
+                       help="even out the volume to this loudness, e.g. -16, which is usual for "
+                            "speech on phones; peaks are kept below -1.5 dBTP; "
+                            "if not given, the volume is unchanged")
+    sound.add_argument("--reduce_noise", type=str2bool, default=False,
+                       help="reduce steady background noise such as wind, hum or traffic")
+
     encoding = parser.add_argument_group(
         "video encoding", "burning in subtitles re-encodes the video; audio is copied unchanged when possible")
     encoding.add_argument("--video_codec", type=str, default="libx264", choices=list(VIDEO_CODECS),
@@ -148,6 +156,10 @@ def main():
         "font", "font_size", "font_colour", "background_colour", "highlight_colour")}
     style["alignment"] = POSITIONS[args.pop("position")]
     title = title_options(args, style)
+    loudness: float = args.pop("loudness")
+    reduce_noise: bool = args.pop("reduce_noise")
+    if loudness is not None and not -70 <= loudness <= -5:
+        parser.error("--loudness must be between -70 and -5")
     animation: str = args.pop("animation")
     max_lines: int = args.pop("max_lines")
     max_line_width: int = args.pop("max_line_width")
@@ -195,7 +207,8 @@ def main():
         print(f"Adding subtitles to {filename(path)}...")
         out_path = os.path.join(output_dir, f"{filename(path)}.mp4")
         burn_in(path, srt_path, cues, out_path, style, animation, video_codec, crf, preset,
-                {**title, "text": filename(path)} if title and not title["text"] else title)
+                {**title, "text": filename(path)} if title and not title["text"] else title,
+                loudness, reduce_noise)
         print(f"Saved subtitled video to {os.path.abspath(out_path)}.")
 
 
