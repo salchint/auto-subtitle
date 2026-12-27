@@ -24,6 +24,16 @@ TEXTS = {"de": {
     "Drop a video here<br><br>or click to choose one":
         "Ein Video hierher ziehen<br><br>oder klicken, um eines auszuwählen",
     "Click to choose another one": "Klicken, um ein anderes auszuwählen",
+    "Add another video": "Weiteres Video anhängen",
+    "Move to the front": "Weiter nach vorne",
+    "Move to the back": "Weiter nach hinten",
+    "Remove": "Entfernen",
+    "{count} videos, together {length}": "{count} Videos, zusammen {length}",
+    "Joining the videos…": "Die Videos werden zusammengefügt…",
+    "The videos could not be joined. Is there enough free space?":
+        "Die Videos konnten nicht zusammengefügt werden. Ist genug freier Speicherplatz vorhanden?",
+    "These videos have no sound, so there is nothing to write down.":
+        "Diese Videos haben keinen Ton, also gibt es nichts aufzuschreiben.",
     "&Language spoken in the video:": "Gesprochene &Sprache im Video:",
     "Detect automatically": "Automatisch erkennen",
     "&Subtitles in:": "&Untertitel in:",

@@ -58,7 +58,7 @@ sudo apt install libxcb-cursor0  # on Ubuntu and its variants
 auto_subtitle_gui
 ```
 
-It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance picture and sound. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
+It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance picture and sound. Several videos can be chosen in the first step; they are joined one after the other. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
 
 ### Installation package for Ubuntu
 
@@ -77,6 +77,10 @@ The following command writes `subtitled/video.mp4`, a copy of the video with the
 The default model, `turbo`, is nearly as accurate as `large` but much faster, and needs about 2 GB of memory. If the computer is too slow or runs out of memory, choose a smaller model, which makes more mistakes. The available models are `tiny`, `base`, `small`, `medium`, `large` (`large-v3`; also `large-v1` and `large-v2`) and `turbo` (`large-v3-turbo`); the `.en` variants of the four smallest only understand English. Without a graphics card, `small` is about three times faster than `turbo`.
 
     auto_subtitle /path/to/video.mp4 --model small
+
+With several videos, each gets its own subtitled copy. `--join True` joins them one after the other into a single video named after the first. Clips that match in size, frame rate and sound, as clips from the same phone usually do, are joined in a moment without changing them; others are converted to the size, frame rate and sound of the first, with black bars where the shape differs.
+
+    auto_subtitle clip1.mp4 clip2.mp4 clip3.mp4 --join True -o subtitled/
 
 Adding `--task translate` will translate the subtitles into English. `turbo` can't translate, so `medium` is used instead unless you choose another model:
 

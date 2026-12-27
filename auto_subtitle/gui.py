@@ -15,12 +15,14 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox,
     QDoubleSpinBox, QFileDialog,
     QFontComboBox, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSizePolicy,
+    QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea,
+    QSizePolicy,
     QSlider, QStackedWidget, QStyle,
     QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from .burn import DEFAULT_FONT, FONTS, encode, preview, save_ass, video_size
 from .enhance import audio_filter_text
+from .join import join_command
 from .translations import (
     INTERFACE_LANGUAGES, interface_language, language_name, set_interface_language, tr)
 from .utils import LANGUAGES, POSITIONS, filename, hex2ass, retype_cue, split_segments
@@ -108,63 +110,112 @@ class Preview(QLabel):
                 Qt.TransformationMode.SmoothTransformation))
 
 
-class DropArea(QPushButton):
-    """A big button for choosing the video. It changes as a whole, so that this
-    is noticed even if another window covers most of it."""
-    LOOKS = {  # border and background
-        "empty": ("2px dashed palette(mid)", "transparent"),
-        "drop": ("4px solid palette(highlight)", "rgba(48, 140, 198, 50)"),
-        "chosen": ("4px solid #2e9e4f", "rgba(46, 158, 79, 40)"),
-    }
+DROP_LOOKS = {  # border and background
+    "empty": ("2px dashed palette(mid)", "transparent"),
+    "drop": ("4px solid palette(highlight)", "rgba(48, 140, 198, 50)"),
+    "chosen": ("3px solid #2e9e4f", "rgba(46, 158, 79, 40)"),
+}
 
-    def __init__(self):
+
+def drop_look(widget, look, hover="palette(highlight)"):
+    border, background = DROP_LOOKS[look]
+    name = type(widget).__name__
+    widget.setStyleSheet(
+        f"{name} {{ border: {border}; border-radius: 12px; background: {background}; }}"
+        f"{name}:hover, {name}:focus {{ border-color: {hover}; }}")
+
+
+def clock(seconds):
+    minutes, seconds = divmod(round(seconds), 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+class DropArea(QPushButton):
+    """A big button for choosing the first video. It changes as a whole, so that
+    this is noticed even if another window covers most of it."""
+
+    def __init__(self, text):
         super().__init__()
         self.setMinimumHeight(190)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.picture = Preview()
-        self.picture.setMinimumSize(1, 1)
+        self.text = text
         self.label = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.label.setStyleSheet("font-size: 15pt;")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
-        layout.addWidget(self.picture, 1)
         layout.addWidget(self.label)
-        for widget in (self.picture, self.label):  # clicks are for the button
+        self.highlight(False)
+
+    def highlight(self, on):
+        drop_look(self, "drop" if on else "empty")
+        self.label.setText(tr("Drop it here") if on else self.text)
+
+
+class ClipTile(QPushButton):
+    """One chosen video with its picture, name and length. Clicking it chooses
+    another video in its place; the small buttons move it or remove it."""
+
+    def __init__(self, clip, first, last):
+        super().__init__()
+        self.setFixedWidth(250)
+        self.setMinimumHeight(190)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.setToolTip(clip["path"])
+        self.picture = Preview()
+        self.picture.setMinimumSize(1, 1)
+        if clip["picture"]:
+            self.picture.show_picture(clip["picture"])
+        name = os.path.basename(clip["path"])
+        if len(name) > 34:
+            name = f"{name[:20]}…{name[-12:]}"
+        label = QLabel(f"<b>{html.escape(name)}</b> &nbsp;({clock(clip['duration'])})<br><small>"
+                       + tr("Click to choose another one") + "</small>",
+                       alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        for widget in (self.picture, label):  # clicks are for the tile
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.video = None
-        self.show_video()
+        buttons = QHBoxLayout()
+        self.earlier, self.remove, self.later = (
+            QToolButton(text=text, toolTip=tr(tip), autoRaise=True)
+            for text, tip in (("◀", "Move to the front"), ("✕", "Remove"), ("▶", "Move to the back")))
+        self.earlier.setVisible(not (first and last))
+        self.later.setVisible(not (first and last))
+        self.earlier.setEnabled(not first)
+        self.later.setEnabled(not last)
+        buttons.addWidget(self.earlier)
+        buttons.addStretch()
+        buttons.addWidget(self.remove)
+        buttons.addStretch()
+        buttons.addWidget(self.later)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 6)
+        layout.addWidget(self.picture, 1)
+        layout.addWidget(label)
+        layout.addLayout(buttons)
+        self.highlight(False)
 
-    def _show(self, look, text, picture=False):
-        border, background = self.LOOKS[look]
-        self.setStyleSheet(
-            f"DropArea {{ border: {border}; border-radius: 12px; background: {background}; }}"
-            "DropArea:hover, DropArea:focus { border-color: "
-            + ("#23793c; }" if look == "chosen" else "palette(highlight); }"))
-        self.label.setText(text)
-        self.picture.setVisible(picture)
-        self.layout().setStretch(1, 0 if picture else 1)
+    def highlight(self, on):
+        drop_look(self, "drop" if on else "chosen", "palette(highlight)" if on else "#23793c")
 
-    def show_drop(self):
-        self._show("drop", tr("Drop it here"))
 
-    def show_video(self):
-        """Show the chosen video, or the invitation to choose one."""
-        if self.video:
-            self._show("chosen", self.video, picture=True)
-        else:
-            self._show("empty", tr("Drop a video here<br><br>or click to choose one"))
+class AddTile(QPushButton):
+    """The place for one more video, after the others."""
 
-    def set_video(self, path, duration):
-        name = os.path.basename(path)
-        if len(name) > 50:
-            name = f"{name[:30]}…{name[-18:]}"
-        minutes, seconds = divmod(round(duration), 60)
-        self.video = (
-            f"<b>{html.escape(name)}</b>"
-            f" &nbsp;({minutes}:{seconds:02d})<br><small>"
-            + tr("Click to choose another one") + "</small>")
-        self.picture.show_picture(QPixmap())
-        self.show_video()
+    def __init__(self):
+        super().__init__()
+        self.setFixedWidth(190)
+        self.setMinimumHeight(190)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.label = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        self.label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.label)
+        self.highlight(False)
+
+    def highlight(self, on):
+        drop_look(self, "drop" if on else "empty")
+        self.label.setText(tr("Drop it here") if on else
+                           "<span style='font-size: 26pt;'>+</span><br>" + tr("Add another video"))
 
 
 class ColourButton(QPushButton):
@@ -225,9 +276,12 @@ class Window(QWidget):
         self.setAcceptDrops(True)
         self.settings = QSettings("auto_subtitle", "auto_subtitle")
         self.files = tempfile.TemporaryDirectory(prefix="auto_subtitle_")
-        self.video = None
-        self.job = None          # recognition or saving
-        self.still_job = None    # picture of the chosen video
+        self.clips = []          # the chosen videos: path, duration, audio, picture
+        self.video = None        # the video worked on: the chosen one, or all joined
+        self.prepared = None     # the paths of the videos self.video was made from
+        self.duration = 0
+        self.job = None          # joining, recognition or saving
+        self.still_jobs = {}     # pictures of the chosen videos, by path
         self.closed = False
         self.preview_job = None
         self.sound_job = None
@@ -300,9 +354,15 @@ class Window(QWidget):
         window.resize(self.width(), self.height())  # not every platform restores the size
         window.task.setCurrentIndex(self.task.currentIndex())
         window.more.setChecked(self.more.isChecked())
-        if self.video:
-            window.choose_video(self.video)
+        if self.clips:
+            window._set_clips(self.clips)
         if self.cues:
+            if self.video and os.path.dirname(self.video) == self.files.name:
+                # the joined video would be deleted with this window
+                moved = os.path.join(window.files.name, os.path.basename(self.video))
+                os.replace(self.video, moved)
+                self.video = moved
+            window.video, window.prepared, window.duration = self.video, self.prepared, self.duration
             window._fill_table(self.original)
             for row, cue in enumerate(self.cues):
                 if cue is not self.original[row]:
@@ -319,8 +379,27 @@ class Window(QWidget):
         self.deleteLater()
 
     def _start_page(self):
-        self.drop = DropArea()
-        self.drop.clicked.connect(self._browse)
+        self.drop = DropArea(tr("Drop a video here<br><br>or click to choose one"))
+        self.drop.clicked.connect(lambda: self._browse())
+        self.add_tile = AddTile()
+        self.add_tile.clicked.connect(lambda: self._browse())
+        self.tiles = []
+        self.tile_row = QHBoxLayout()
+        self.tile_row.setContentsMargins(0, 0, 0, 0)
+        row_widget = QWidget()
+        row_widget.setLayout(self.tile_row)
+        scroll = QScrollArea(widgetResizable=True, frameShape=QScrollArea.Shape.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(row_widget)
+        self.total = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        chosen = QWidget()
+        chosen_layout = QVBoxLayout(chosen)
+        chosen_layout.setContentsMargins(0, 0, 0, 0)
+        chosen_layout.addWidget(scroll, 1)
+        chosen_layout.addWidget(self.total)
+        self.choice = QStackedWidget()
+        self.choice.addWidget(self.drop)
+        self.choice.addWidget(chosen)
         stored = self.settings.value
         self.language = combo(language_choices(), stored("language", ""))
         self.task = combo([("The language spoken", "transcribe"), ("English (translate)", "translate")],
@@ -341,7 +420,7 @@ class Window(QWidget):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
-        layout.addWidget(self.drop, 1)
+        layout.addWidget(self.choice, 1)
         layout.addLayout(form)
         layout.addLayout(self._buttons(None, self.start))
         return page
@@ -794,7 +873,7 @@ class Window(QWidget):
     def _prepare_title(self):
         """Fill in the title page for a new video."""
         self._load_title_style()
-        self.title_text.setPlainText(filename(self.video))
+        self.title_text.setPlainText(filename(self.clips[0]["path"]))
         self.title_ready = True
 
     def _copy_title(self, other):
@@ -890,73 +969,158 @@ class Window(QWidget):
 
     # ------------------------------------------------------- 1. choose video
 
+    def _drop_target(self, event):
+        """The tile a video is dragged onto, or the place for one more."""
+        widget = self.childAt(event.position().toPoint())
+        while widget and not isinstance(widget, ClipTile):
+            widget = widget.parentWidget()
+        return widget or (self.add_tile if self.clips else self.drop)
+
+    def _highlight(self, target):
+        for widget in (self.drop, self.add_tile, *self.tiles):
+            widget.highlight(widget is target)
+
     def dragEnterEvent(self, event):
         # the whole first page accepts videos, as the window may be partly covered
         if self.pages.currentIndex() == 0 and any(u.isLocalFile() for u in event.mimeData().urls()):
             event.acceptProposedAction()
-            self.drop.show_drop()
+            self._highlight(self._drop_target(event))
+
+    def dragMoveEvent(self, event):
+        event.acceptProposedAction()
+        self._highlight(self._drop_target(event))
 
     def dragLeaveEvent(self, event):
-        self.drop.show_video()
+        self._highlight(None)
 
     def dropEvent(self, event):
         event.acceptProposedAction()
-        path = next(u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile())
+        target = self._drop_target(event)
+        at = self.tiles.index(target) if target in self.tiles else None
+        # several at once in the order of their names, which for phone videos is the time filmed
+        paths = sorted((u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()),
+                       key=lambda path: os.path.basename(path).lower())
         # the file manager is blocked until this method returns, so continue afterwards
-        QTimer.singleShot(0, lambda: self._dropped(path))
+        QTimer.singleShot(0, lambda: self._dropped(paths, at))
 
-    def _dropped(self, path):
-        self.drop.show_video()
+    def _dropped(self, paths, at):
+        self._highlight(None)
         self.raise_()
         self.activateWindow()
         QApplication.alert(self)  # if the desktop doesn't allow that, at least the taskbar blinks
-        self.choose_video(path)
+        self.add_videos(paths, at)
 
-    def _browse(self):
+    def _browse(self, at=None):
+        """Choose videos to add, or with `at`, one to replace the video there."""
         patterns = " ".join(f"*{s} *{s.upper()}" for s in VIDEO_FILES)
-        path, _ = QFileDialog.getOpenFileName(
-            self, tr("Choose a video"), self.settings.value("folder", os.path.expanduser("~")),
-            f"{tr('Videos')} ({patterns});;{tr('All files')} (*)")
-        if path:
-            self.choose_video(path)
+        folder = self.settings.value("folder", os.path.expanduser("~"))
+        kinds = f"{tr('Videos')} ({patterns});;{tr('All files')} (*)"
+        if at is None:
+            paths, _ = QFileDialog.getOpenFileNames(self, tr("Choose a video"), folder, kinds)
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, tr("Choose a video"), folder, kinds)
+            paths = [path] if path else []
+        if paths:
+            self.add_videos(sorted(paths, key=lambda path: os.path.basename(path).lower()), at)
 
     def choose_video(self, path):
+        """Start afresh with this one video."""
+        self.add_videos([path], replace_all=True)
+
+    def _probe(self, path):
+        """The video as a clip, or None after telling why it can't be used."""
         try:
             info = ffmpeg.probe(path)
             kinds = {stream["codec_type"] for stream in info["streams"]}
-            float(info["format"]["duration"])
+            seconds = float(info["format"]["duration"])
         except (ffmpeg.Error, KeyError, ValueError):
             kinds = set()
         if "video" not in kinds:
-            return self._problem(tr("“{name}” is not a video that can be opened.").format(
+            self._problem(tr("“{name}” is not a video that can be opened.").format(
                 name=os.path.basename(path)))
-        if "audio" not in kinds:
-            return self._problem(tr("This video has no sound, so there is nothing to write down."))
-        if path != self.video and self.cues:  # the text belongs to the previous video
-            if not self._may_discard():
-                return
-            self.original, self.cues, self.unsaved = [], [], False
-            self._show_step(1)
-        self.duration = float(info["format"]["duration"])
-        self.video = path
-        self.title_ready = False  # the title starts afresh for each video
-        self.settings.setValue("folder", os.path.dirname(path))
-        self.drop.set_video(path, self.duration)
-        self.cut_seconds.setMaximum(max(self.duration - 1, 0.1))  # at least a second remains
-        if self.still_job:
-            self.still_job.cancel()
-        # not the very first picture, which is often black
-        self.still_job = Job(self, preview(path, min(1, self.duration / 2), height=480).compile()
-                             + ["-loglevel", "error"])
-        self.still_job.done.connect(self._still_ready)
-        self.start.setEnabled(True)
-        self.start.setFocus()
+            return None
+        known = next((clip for clip in self.clips if clip["path"] == path), None)
+        return {"path": path, "duration": seconds, "audio": "audio" in kinds,
+                "picture": known["picture"] if known else None}
 
-    def _still_ready(self, ok, png, errors):
-        self.still_job = None
+    def add_videos(self, paths, at=None, replace_all=False):
+        """Add videos at the end, or with `at`, in place of the video there."""
+        clips = [clip for clip in map(self._probe, paths) if clip]
+        if not clips:
+            return
+        if replace_all:
+            chosen = clips
+        elif at is None:
+            chosen = self.clips + clips
+        else:
+            chosen = self.clips[:at] + clips + self.clips[at + 1:]
+        self.settings.setValue("folder", os.path.dirname(clips[-1]["path"]))
+        if self._set_clips(chosen):
+            self.start.setFocus()
+
+    def _move_clip(self, index, step):
+        chosen = list(self.clips)
+        chosen[index], chosen[index + step] = chosen[index + step], chosen[index]
+        self._set_clips(chosen)
+
+    def _remove_clip(self, index):
+        self._set_clips(self.clips[:index] + self.clips[index + 1:])
+
+    def _set_clips(self, clips):
+        """Show these videos as chosen; False if the user keeps the previous ones."""
+        paths = [clip["path"] for clip in clips]
+        if paths != [clip["path"] for clip in self.clips]:
+            if self.cues and paths != self.prepared:  # the text belongs to the previous videos
+                if not self._may_discard():
+                    return False
+                self.original, self.cues, self.unsaved = [], [], False
+                self._show_step(1)
+            self.title_ready = False  # the title starts afresh, from the first video's name
+        self.clips = clips
+        if not self.cues:
+            self.duration = sum(clip["duration"] for clip in clips)
+        for spin in (self.cut_seconds, self.cut_start_seconds):  # at least a second remains
+            spin.setMaximum(max(self.duration - 1, 0.1))
+        self._show_clips()
+        for clip in clips:
+            if not clip["picture"] and clip["path"] not in self.still_jobs:
+                # not the very first picture, which is often black
+                job = Job(self, preview(clip["path"], min(1, clip["duration"] / 2), height=480).compile()
+                          + ["-loglevel", "error"])
+                job.done.connect(lambda ok, png, _, path=clip["path"]: self._still_ready(path, ok, png))
+                self.still_jobs[clip["path"]] = job
+        self.start.setEnabled(bool(clips))
+        return True
+
+    def _show_clips(self):
+        while self.tile_row.count():
+            item = self.tile_row.takeAt(0)
+            if item.widget() and item.widget() is not self.add_tile:
+                item.widget().deleteLater()
+        self.tiles = []
+        self.tile_row.addStretch()
+        for index, clip in enumerate(self.clips):
+            tile = ClipTile(clip, index == 0, index == len(self.clips) - 1)
+            tile.clicked.connect(lambda _, index=index: self._browse(index))
+            tile.earlier.clicked.connect(lambda _, index=index: self._move_clip(index, -1))
+            tile.later.clicked.connect(lambda _, index=index: self._move_clip(index, 1))
+            tile.remove.clicked.connect(lambda _, index=index: self._remove_clip(index))
+            self.tiles.append(tile)
+            self.tile_row.addWidget(tile)
+        self.tile_row.addWidget(self.add_tile)
+        self.tile_row.addStretch()
+        self.total.setText(tr("{count} videos, together {length}").format(
+            count=len(self.clips), length=clock(self.duration)) if len(self.clips) > 1 else "")
+        self.choice.setCurrentIndex(1 if self.clips else 0)
+
+    def _still_ready(self, path, ok, png):
+        self.still_jobs.pop(path, None)
         picture = QPixmap()
         if ok and picture.loadFromData(png):
-            self.drop.picture.show_picture(picture)
+            for clip, tile in zip(self.clips, self.tiles):
+                if clip["path"] == path:
+                    clip["picture"] = picture
+                    tile.picture.show_picture(picture)
 
     def _save_start_settings(self):
         for key, value in (("language", self.language.currentData()), ("names", self.names.text()),
@@ -966,7 +1130,53 @@ class Window(QWidget):
     def recognise(self):
         if not self._may_discard():
             return
+        if not any(clip["audio"] for clip in self.clips):
+            return self._problem(tr("This video has no sound, so there is nothing to write down.")
+                                 if len(self.clips) == 1 else
+                                 tr("These videos have no sound, so there is nothing to write down."))
         self._save_start_settings()
+        paths = [clip["path"] for clip in self.clips]
+        if self.video and paths == self.prepared:
+            return self._recognise_speech()
+        self.audio = {}  # measured for another video
+        if len(paths) == 1:
+            self.video, self.prepared, self.duration = paths[0], paths, self.clips[0]["duration"]
+            return self._recognise_speech()
+        self.video = None
+        self._show_busy(tr("Joining the videos…"), 0)
+        try:
+            command, joined = join_command(paths, self.files.name)
+        except (ffmpeg.Error, OSError, StopIteration) as error:
+            self._show_step(1)
+            return self._problem(tr("The videos could not be joined. Is there enough free space?"),
+                                 str(error))
+        total = sum(clip["duration"] for clip in self.clips)
+        self.job = Job(self, command, by_line=True)
+        self.job.line.connect(lambda line: self._joining_message(line, total))
+        self.job.done.connect(lambda ok, _, errors: self._joined(ok, errors, paths, joined))
+
+    def _joining_message(self, line, total):
+        key, _, value = line.partition("=")
+        if key == "out_time_us" and value.isdigit():
+            self._show_busy(tr("Joining the videos…"), min(int(value) / 1e6 / total, 1))
+
+    def _joined(self, ok, errors, paths, joined):
+        self.job = None
+        if ok:
+            try:
+                self.duration = float(ffmpeg.probe(joined)["format"]["duration"])
+            except (ffmpeg.Error, KeyError, ValueError):
+                ok = False
+        if not ok:
+            self._show_step(1)
+            return self._problem(tr("The videos could not be joined. Is there enough free space?"),
+                                 errors)
+        self.video, self.prepared = joined, paths
+        for spin in (self.cut_seconds, self.cut_start_seconds):
+            spin.setMaximum(max(self.duration - 1, 0.1))
+        self._recognise_speech()
+
+    def _recognise_speech(self):
         options = {
             "video": self.video, "model": self.accuracy.currentData(),
             "task": self.task.currentData(), "language": self.language.currentData() or None,
@@ -1223,16 +1433,16 @@ class Window(QWidget):
     # ---------------------------------------------------------------- saving
 
     def _ask_where_to_save(self):
-        folder = os.path.dirname(self.video)
+        first = self.clips[0]["path"]
         path, _ = QFileDialog.getSaveFileName(
             self, tr("Save the video with subtitles"),
-            os.path.join(folder, tr("{name} with subtitles").format(
-                name=filename(self.video)) + ".mp4"), f"{tr('Video')} (*.mp4)")
+            os.path.join(os.path.dirname(first), tr("{name} with subtitles").format(
+                name=filename(first)) + ".mp4"), f"{tr('Video')} (*.mp4)")
         if path:
             self.save(path if path.lower().endswith(".mp4") else path + ".mp4")
 
     def save(self, path):
-        if os.path.exists(path) and os.path.samefile(path, self.video):
+        if os.path.exists(path) and any(os.path.samefile(path, clip["path"]) for clip in self.clips):
             return self._problem(tr("Please choose another name, so that your original video is kept."))
         if not any(cue["text"].strip() for cue in self.cues):
             return self._problem(tr("All lines are empty, so there are no subtitles to save."))
@@ -1298,7 +1508,7 @@ class Window(QWidget):
         self._stop_sound()
         self.closed = True  # its files are about to be deleted
         self.preview_timer.stop()
-        for job in (self.preview_job, self.still_job):
+        for job in (self.preview_job, *self.still_jobs.values()):
             if job:
                 job.cancel()
         self.files.cleanup()
@@ -1317,7 +1527,7 @@ def main():
     app.window = window = Window()
     window.show()
     if len(app.arguments()) > 1:  # e.g. "Open with" in the file manager
-        window.choose_video(os.path.abspath(app.arguments()[1]))
+        window.add_videos([os.path.abspath(path) for path in app.arguments()[1:]])
     sys.exit(app.exec())
 
 

@@ -3,6 +3,7 @@ import argparse
 import warnings
 import tempfile
 from .utils import filename, str2bool, write_srt, split_segments, hex2ass, LANGUAGES, POSITIONS
+from .join import join
 from .burn import burn_in, duration, DEFAULT_FONT, VIDEO_CODECS, PRESETS
 from .corrections import load_replacements, apply_replacements
 from .transcribe import MODELS, extract_audio, load_model, model_for_task, transcribe
@@ -49,6 +50,10 @@ def main():
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("video", nargs="+", type=str,
                         help="paths to video files to transcribe")
+    parser.add_argument("--join", type=str2bool, default=False,
+                        help="join the videos one after the other into a single video, named "
+                             "after the first; videos that differ in size, frame rate or sound "
+                             "are converted to match the first one")
     parser.add_argument("--model", default="turbo",
                         choices=MODELS, help="name of the Whisper model to use")
     parser.add_argument("--output_dir", "-o", type=str,
@@ -208,29 +213,37 @@ def main():
         args["language"] = language
 
     videos = args.pop("video")
+    joined = args.pop("join") and len(videos) > 1
     model = load_model(model_name)
 
-    for path in videos:
-        print(f"Generating subtitles for {filename(path)}... This might take a while.")
+    work = tempfile.TemporaryDirectory(prefix="auto_subtitle_")
+    if joined:
+        print(f"Joining {len(videos)} videos...")
+        jobs = [(join(videos, work.name), filename(videos[0]))]
+    else:
+        jobs = [(path, filename(path)) for path in videos]
+
+    for path, name in jobs:
+        print(f"Generating subtitles for {name}... This might take a while.")
         segments = transcribe(model, extract_audio(path), **args)
         cues = apply_replacements(segments, replacements)
         if split:
             cues = split_segments(cues, max_lines, max_line_width)
 
         srt_dir = output_dir if output_srt or srt_only else tempfile.gettempdir()
-        srt_path = os.path.join(srt_dir, f"{filename(path)}.srt")
+        srt_path = os.path.join(srt_dir, f"{name}.srt")
         with open(srt_path, "w", encoding="utf-8") as srt:
             write_srt(cues, file=srt)
         if srt_only:
             continue
 
         if (cut or cut_start) and duration(path) - cut - cut_start < 0.5:
-            print(f"Skipping {filename(path)}: it is not longer than --cut_start and --cut_end.")
+            print(f"Skipping {name}: it is not longer than --cut_start and --cut_end.")
             continue
-        print(f"Adding subtitles to {filename(path)}...")
-        out_path = os.path.join(output_dir, f"{filename(path)}.mp4")
+        print(f"Adding subtitles to {name}...")
+        out_path = os.path.join(output_dir, f"{name}.mp4")
         burn_in(path, srt_path, cues, out_path, style, animation, video_codec, crf, preset,
-                {**title, "text": filename(path)} if title and not title["text"] else title,
+                {**title, "text": name} if title and not title["text"] else title,
                 loudness, reduce_noise, skin, cut, fade or None, cut_start)
         print(f"Saved subtitled video to {os.path.abspath(out_path)}.")
 
