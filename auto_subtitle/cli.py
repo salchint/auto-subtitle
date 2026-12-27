@@ -128,7 +128,9 @@ def main():
                          help="soften skin and fine wrinkles, keeping edges, hair and background sharp; "
                               "if not given, the picture is unchanged")
 
-    ending = parser.add_argument_group("end of the video")
+    ending = parser.add_argument_group("start and end of the video")
+    ending.add_argument("--cut_start", type=float, default=0, metavar="SECONDS",
+                        help="leave out this many seconds at the start of the video")
     ending.add_argument("--cut_end", type=float, default=0, metavar="SECONDS",
                         help="leave out this many seconds at the end of the video")
     ending.add_argument("--fade_out", type=float, default=0, metavar="SECONDS",
@@ -172,9 +174,10 @@ def main():
     reduce_noise: bool = args.pop("reduce_noise")
     skin: str = args.pop("smooth_skin")
     cut: float = args.pop("cut_end")
+    cut_start: float = args.pop("cut_start")
     fade: float = args.pop("fade_out")
-    if cut < 0 or fade < 0:
-        parser.error("--cut_end and --fade_out must not be negative")
+    if cut < 0 or cut_start < 0 or fade < 0:
+        parser.error("--cut_start, --cut_end and --fade_out must not be negative")
     if loudness is not None and not -70 <= loudness <= -5:
         parser.error("--loudness must be between -70 and -5")
     animation: str = args.pop("animation")
@@ -221,14 +224,14 @@ def main():
         if srt_only:
             continue
 
-        if cut and duration(path) - cut < 0.5:
-            print(f"Skipping {filename(path)}: it is not longer than --cut_end.")
+        if (cut or cut_start) and duration(path) - cut - cut_start < 0.5:
+            print(f"Skipping {filename(path)}: it is not longer than --cut_start and --cut_end.")
             continue
         print(f"Adding subtitles to {filename(path)}...")
         out_path = os.path.join(output_dir, f"{filename(path)}.mp4")
         burn_in(path, srt_path, cues, out_path, style, animation, video_codec, crf, preset,
                 {**title, "text": filename(path)} if title and not title["text"] else title,
-                loudness, reduce_noise, skin, cut, fade or None)
+                loudness, reduce_noise, skin, cut, fade or None, cut_start)
         print(f"Saved subtitled video to {os.path.abspath(out_path)}.")
 
 

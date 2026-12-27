@@ -5,7 +5,7 @@ import ffmpeg
 
 from .ass import write_ass
 from .enhance import LOUDNESS, audio_filters, smooth_skin
-from .utils import LEGACY_ALIGNMENT
+from .utils import LEGACY_ALIGNMENT, shift_cues, write_srt
 
 # Supported video encoders and their default CRF (visually near-lossless)
 VIDEO_CODECS = {"libx264": 18, "libx265": 20}
@@ -21,29 +21,38 @@ DEFAULT_FONT = "Patrick Hand"
 def burn_in(path: str, srt_path: str, cues: list, out_path: str, style: dict,
             animation: str = "none", video_codec: str = "libx264", crf: int = None,
             preset: str = "medium", title: dict = None, loudness: float = None,
-            denoise: bool = False, skin: str = None, cut: float = 0, fade: float = None):
+            denoise: bool = False, skin: str = None, cut: float = 0, fade: float = None,
+            cut_start: float = 0):
     """Write a copy of the video at `path` with the subtitles drawn into it;
-    `cut` seconds are left out at the end, and the last `fade` seconds fade out."""
+    `cut_start` seconds are left out at the start and `cut` seconds at the end,
+    and the last `fade` seconds fade out."""
     end = duration(path) - cut if cut else None
-    if end is not None and end < 0.5:
-        raise ValueError("there is nothing left of the video after cutting off its end")
+    if (end or duration(path)) - cut_start < 0.5:
+        raise ValueError("there is nothing left of the video after cutting it")
     if animation == "none" and not title:
         subtitles, options = srt_path, {"force_style": force_style(style)}
+        if cut_start:  # the subtitles have to start earlier, too
+            subtitles = os.path.splitext(srt_path)[0] + ".cut.srt"
+            with open(subtitles, "w", encoding="utf-8") as srt:
+                write_srt(shift_cues(cues, cut_start), srt)
     else:
         # animations and the title need styling that only the ASS format offers
         subtitles, options = os.path.splitext(srt_path)[0] + ".ass", {}
-        save_ass(path, cues, subtitles, style, animation, title, end)
-    filters = audio_filters(path, denoise, loudness is not None, loudness or LOUDNESS, end)
+        save_ass(path, cues, subtitles, style, animation, title, end, cut_start)
+    filters = audio_filters(path, denoise, loudness is not None, loudness or LOUDNESS, end, cut_start)
     encode(path, subtitles, out_path, video_codec, crf, preset, filters, skin, end, fade,
-           **options).run(quiet=True, overwrite_output=True)
+           start=cut_start, **options).run(quiet=True, overwrite_output=True)
 
 
 def save_ass(path: str, cues: list, ass_path: str, style: dict, animation: str,
-             title: dict = None, end: float = None):
-    """Write the cues, and the title if any, as an ASS file that fits the video at `path`."""
+             title: dict = None, end: float = None, start: float = 0):
+    """Write the cues, and the title if any, as an ASS file that fits the video at `path`.
+    If the first `start` seconds are cut off, the times are moved accordingly."""
     width, height = video_size(path)
+    if start:
+        cues = shift_cues(cues, start)
     if title:  # not longer than the video
-        title = {**title, "duration": min(title["duration"], end or duration(path))}
+        title = {**title, "duration": min(title["duration"], (end or duration(path)) - start)}
     with open(ass_path, "w", encoding="utf-8") as ass:
         write_ass(cues, ass, style, width, height, animation, title)
 
@@ -57,11 +66,13 @@ BLACK_AT_END = 0.4  # seconds of full black at the end of a fade-out
 
 def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264",
            crf: int = None, preset: str = "medium", audio_filters: list = None, skin: str = None,
-           end: float = None, fade: float = None, **options):
+           end: float = None, fade: float = None, start: float = 0, **options):
     """The ffmpeg command that draws a subtitle file into a video (not yet run).
-    The video ends at `end` seconds, and fades out to black and silence during
-    the last `fade` seconds."""
-    video = ffmpeg.input(path)
+    The video starts at `start` seconds (the subtitle times count from there),
+    ends at `end` seconds, and fades out to black and silence during the last
+    `fade` seconds."""
+    # seeking the input re-encodes from exactly there, with the clock restarting at 0
+    video = ffmpeg.input(path, ss=f"{start:.3f}") if start else ffmpeg.input(path)
     output_args = {
         "vcodec": video_codec, "preset": preset,
         "crf": VIDEO_CODECS[video_codec] if crf is None else crf,
@@ -72,8 +83,8 @@ def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264
         output_args["tag:v"] = "hvc1"  # needed for H.265 playback on Apple devices
 
     if end:
-        output_args["t"] = f"{end:.3f}"
-    fade_start = max((end or duration(path)) - fade, 0) if fade else None
+        output_args["t"] = f"{end - start:.3f}"
+    fade_start = max((end or duration(path)) - start - fade, 0) if fade else None
 
     picture = smooth_skin(video.video, skin) if skin else video.video
     picture = picture.filter("subtitles", subtitles, fontsdir=FONTS, **options)
@@ -101,14 +112,16 @@ def encode(path: str, subtitles: str, out_path: str, video_codec: str = "libx264
     return ffmpeg.output(*streams, out_path, **output_args)
 
 
-def preview(path: str, time: float, subtitles: str = None, height: int = 720, skin: str = None):
-    """The ffmpeg command that prints one frame as PNG (not yet run)."""
+def preview(path: str, time: float, subtitles: str = None, height: int = 720, skin: str = None,
+            start: float = 0):
+    """The ffmpeg command that prints one frame as PNG (not yet run); the
+    subtitle times count from `start`, where the saved video will begin."""
     frame = ffmpeg.input(path, ss=time).video
     if skin:
         frame = smooth_skin(frame, skin)
     if subtitles:
         # seeking restarts the clock at 0, but the subtitles need the real time
-        frame = (frame.filter("setpts", f"PTS-STARTPTS+{time:.3f}/TB")
+        frame = (frame.filter("setpts", f"PTS-STARTPTS+{time - start:.3f}/TB")
                  .filter("subtitles", subtitles, fontsdir=FONTS).filter("setpts", "PTS-STARTPTS"))
     return frame.filter("scale", -2, height).output(
         "pipe:", format="image2pipe", vcodec="png", vframes=1)

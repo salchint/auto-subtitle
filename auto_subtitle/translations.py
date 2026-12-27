@@ -131,6 +131,11 @@ TEXTS = {"de": {
     "Saving takes longer.":
         "Macht Haut und feine Fältchen weicher; Haare, Augen und Hintergrund bleiben scharf. "
         "Das Speichern dauert länger.",
+    "Cut off the start:": "Anfang abschneiden:",
+    "Nothing would be left of the video. Please cut off less.":
+        "Vom Video bliebe nichts übrig. Bitte schneide weniger ab.",
+    "Leaves out the first seconds, for example where a hand starts the recording.":
+        "Lässt die ersten Sekunden weg, zum Beispiel, wo eine Hand die Aufnahme startet.",
     "Cut off the end:": "Ende abschneiden:",
     "Leaves out the last seconds, for example where a hand reaches for the phone.":
         "Lässt die letzten Sekunden weg, zum Beispiel, wo eine Hand zum Handy greift.",

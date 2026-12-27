@@ -598,9 +598,10 @@ class Window(QWidget):
         skin.addWidget(self.skin_level)
         skin.addStretch()
 
-        # the end of the clip: cut off, and fade out
+        # the start and end of the clip: cut off, and fade out
         rows = []
-        for name, label, default, lowest, highest in (("cut", "Cut off the end:", 1.0, 0.1, 60),
+        for name, label, default, lowest, highest in (("cut_start", "Cut off the start:", 1.0, 0.1, 60),
+                                                      ("cut", "Cut off the end:", 1.0, 0.1, 60),
                                                       ("fade", "Fade out at the end:", 1.0, 0.2, 10)):
             box = QCheckBox(tr(label))
             box.setChecked(stored(f"enhance_{name}", False, type=bool))
@@ -614,6 +615,8 @@ class Window(QWidget):
                 lambda value, name=name: self.settings.setValue(f"enhance_{name}_seconds", value))
             for signal in (box.toggled, seconds.valueChanged):
                 signal.connect(lambda _: self._stop_sound())  # the measured sound may change
+                if name == "cut_start":  # the title preview shows the new start
+                    signal.connect(lambda _: self.preview_timer.start())
             row = QHBoxLayout()
             row.addWidget(box)
             row.addWidget(seconds)
@@ -652,8 +655,11 @@ class Window(QWidget):
             "Saving takes longer.")))
         layout.addLayout(rows[0])
         layout.addWidget(explanation(tr(
-            "Leaves out the last seconds, for example where a hand reaches for the phone.")))
+            "Leaves out the first seconds, for example where a hand starts the recording.")))
         layout.addLayout(rows[1])
+        layout.addWidget(explanation(tr(
+            "Leaves out the last seconds, for example where a hand reaches for the phone.")))
+        layout.addLayout(rows[2])
         layout.addWidget(explanation(tr("Picture and sound fade out to black and silence.")))
         layout.addWidget(self.normalise)
         layout.addWidget(explanation(tr(
@@ -669,13 +675,21 @@ class Window(QWidget):
         layout.addLayout(self._buttons(back, save))
         return panel
 
+    def _start(self):
+        """Where the saved video starts in the original, in seconds."""
+        return self.cut_start_seconds.value() if self.cut_start.isChecked() else 0
+
     def _end(self):
-        """Where the saved video ends, in seconds."""
+        """Where the saved video ends in the original, in seconds."""
         return self.duration - self.cut_seconds.value() if self.cut.isChecked() else self.duration
+
+    def _length(self):
+        """How long the saved video is, in seconds."""
+        return self._end() - self._start()
 
     def _fade(self):
         """How long the end fades out, or None."""
-        return min(self.fade_seconds.value(), self._end()) if self.fade.isChecked() else None
+        return min(self.fade_seconds.value(), max(self._length(), 0)) if self.fade.isChecked() else None
 
     def _skin(self):
         """The level of skin smoothing, or None."""
@@ -684,11 +698,12 @@ class Window(QWidget):
     def _with_audio(self, then, saving=False):
         """Call then(filters) with the audio filters for the chosen enhancements,
         once they are known: evening out the volume needs measuring first."""
-        key = (self.video, self.denoise.isChecked(), self.normalise.isChecked(), self._end())
+        key = (self.video, self.denoise.isChecked(), self.normalise.isChecked(), self._end(),
+               self._start())
         if key in self.audio or not any(key[1:3]):
             return then(self.audio.get(key, []))
         job = Job(self, [sys.executable, "-m", "auto_subtitle.enhance", self.video,
-                         *("1" if on else "0" for on in key[1:3]), f"{key[3]:.3f}"])
+                         *("1" if on else "0" for on in key[1:3]), f"{key[3]:.3f}", f"{key[4]:.3f}"])
 
         def done(ok, output, errors):
             if saving:
@@ -721,9 +736,9 @@ class Window(QWidget):
     def _play_enhanced(self, filters):
         if self.playing_row != "enhanced":  # stopped while measuring
             return
-        spoken = [cue for cue in self.cues if cue["text"].strip()]
-        start = max(spoken[0]["start"] - 0.2, 0) if spoken else 0
-        start = max(min(start, self._end() - LISTEN_SECONDS), 0)
+        spoken = [cue for cue in self.cues if cue["text"].strip() and cue["end"] > self._start()]
+        start = max(spoken[0]["start"] - 0.2, self._start()) if spoken else self._start()
+        start = max(min(start, self._end() - LISTEN_SECONDS), self._start())
         length = LISTEN_SECONDS
         if any(name == "loudnorm" for name, _ in filters):
             # loudnorm holds back 3 seconds, which ffplay drops at the end:
@@ -832,7 +847,7 @@ class Window(QWidget):
                 "position": self.title_place.value(), "edge": self.title_edge.currentData(),
                 "edge_colour": hex2ass(self.title_edge_colour.colour),
                 "edge_width": self.title_edge_width.value() / 2,
-                "duration": min(TITLE_SECONDS, self._end())}
+                "duration": min(TITLE_SECONDS, max(self._length(), 0.1))}
 
     def _buttons(self, back, forward):
         """The bottom row: going back on the left, the main action on the right."""
@@ -1168,7 +1183,7 @@ class Window(QWidget):
             self.settings.setValue(key, value)
         self.preview_timer.start()
 
-    def _save_subtitles(self, name, cues, title=None):
+    def _save_subtitles(self, name, cues, title=None, start=0):
         text, background, highlight = map(hex2ass, self._colours())
         style = {
             "font": self.font_box.currentFont().family(), "font_size": self.size.currentData(),
@@ -1176,7 +1191,7 @@ class Window(QWidget):
             "alignment": POSITIONS[self.place.currentData()]}
         path = os.path.join(self.files.name, name)
         save_ass(self.video, [c for c in cues if c["text"].strip()], path, style,
-                 self.movement.currentData(), title)
+                 self.movement.currentData(), title, start=start)
         return path
 
     def _render_preview(self):
@@ -1184,15 +1199,18 @@ class Window(QWidget):
             return
         if self.preview_job:  # still busy with the previous one
             return self.preview_timer.start()
+        start = 0
         if self.step >= 4:  # the title fully visible, with the subtitles of that moment
-            time = min(1.0, self._end() / 2)
-            subtitles = self._save_subtitles("preview.ass", self.cues, self._title())
+            start = min(self._start(), max(self.duration - 0.2, 0))
+            time = start + min(1.0, max(self._length(), 0) / 2)
+            subtitles = self._save_subtitles("preview.ass", self.cues, self._title(), start)
         else:
             cue = self.cues[max(self.table.currentRow(), 0)]
             # the moment at which the whole line is visible, animations included
             time = min(max(cue["end"], cue["start"] + 0.2), max(self.duration - 0.2, 0))
             subtitles = self._save_subtitles("preview.ass", [{**cue, "end": cue["end"] + 1}])
-        self.preview_job = Job(self, preview(self.video, time, subtitles, skin=self._skin()).compile()
+        self.preview_job = Job(self, preview(self.video, time, subtitles, skin=self._skin(),
+                                             start=start).compile()
                                + ["-loglevel", "error"])
         self.preview_job.done.connect(self._preview_ready)
 
@@ -1218,6 +1236,8 @@ class Window(QWidget):
             return self._problem(tr("Please choose another name, so that your original video is kept."))
         if not any(cue["text"].strip() for cue in self.cues):
             return self._problem(tr("All lines are empty, so there are no subtitles to save."))
+        if self._length() < 0.5:
+            return self._problem(tr("Nothing would be left of the video. Please cut off less."))
         self.target = path
         # an unfinished video must not look like a finished one, or replace one
         self.unfinished = os.path.join(os.path.dirname(path), f".{filename(path)}.unfinished.mp4")
@@ -1226,11 +1246,12 @@ class Window(QWidget):
         self._with_audio(self._encode, saving=True)
 
     def _encode(self, audio_filters):
-        command = encode(self.video, self._save_subtitles("final.ass", self.cues, self._title()),
+        command = encode(self.video, self._save_subtitles("final.ass", self.cues, self._title(),
+                                                          self._start()),
                          self.unfinished, preset="veryfast",
                          audio_filters=audio_filters, skin=self._skin(),
                          end=self._end() if self.cut.isChecked() else None,
-                         fade=self._fade()).compile(overwrite_output=True)
+                         fade=self._fade(), start=self._start()).compile(overwrite_output=True)
         self._show_busy(tr("Saving the video…"), 0)
         self.job = Job(self, command + ["-loglevel", "error", "-progress", "pipe:1"], by_line=True)
         self.job.line.connect(self._saving_message)
@@ -1239,7 +1260,7 @@ class Window(QWidget):
     def _saving_message(self, line):
         key, _, value = line.partition("=")
         if key == "out_time_us" and value.isdigit():
-            self._show_busy(tr("Saving the video…"), min(int(value) / 1e6 / self._end(), 1))
+            self._show_busy(tr("Saving the video…"), min(int(value) / 1e6 / self._length(), 1))
 
     def _saved(self, ok, _, errors):
         self.job = None

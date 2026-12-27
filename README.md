@@ -140,9 +140,9 @@ In the window, step 4 offers the same choices. The title's font, size and colour
 
 `--smooth_skin gentle` (or `medium`, `strong`) softens skin and fine wrinkles. An edge-preserving blur (ffmpeg's `bilateral`) is blended in only where the colour is skin-like, so hair, eyes and the background stay sharp; other skin-coloured surfaces such as wood or sand become slightly softer too. Saving takes about two to three times as long.
 
-### End of the video
+### Start and end of the video
 
-`--cut_end SECONDS` leaves out the last seconds, for example where a hand reaches for the phone. `--fade_out SECONDS` fades picture, subtitles and sound out to black and silence at the (new) end. Fading re-encodes the sound as AAC.
+`--cut_start SECONDS` leaves out the first seconds, for example where a hand starts the recording; the subtitles and the title move along. `--cut_end SECONDS` leaves out the last seconds, for example where a hand reaches for the phone. `--fade_out SECONDS` fades picture, subtitles and sound out to black and silence at the (new) end. Fading re-encodes the sound as AAC.
 
 ### Sound
 

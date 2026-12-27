@@ -31,6 +31,24 @@ def format_timestamp(seconds: float, always_include_hours: bool = False):
     return f"{hours_marker}{minutes:02d}:{seconds:02d},{milliseconds:03d}"
 
 
+def shift_cues(cues: Iterator[dict], start: float) -> list:
+    """The cues for a video whose first `start` seconds are cut off: earlier
+    cues are dropped, and the times of the others, words included, move forward."""
+    def moved(item):
+        return {**item, "start": max(item["start"] - start, 0), "end": max(item["end"] - start, 0)}
+    shifted = []
+    for cue in cues:
+        if cue["end"] <= start:
+            continue
+        cue = moved(cue)
+        if cue.get("lines"):
+            cue["lines"] = [[moved(word) for word in line] for line in cue["lines"]]
+        if cue.get("words"):
+            cue["words"] = [moved(word) for word in cue["words"]]
+        shifted.append(cue)
+    return shifted
+
+
 def write_srt(transcript: Iterator[dict], file: TextIO):
     for i, segment in enumerate(transcript, start=1):
         print(

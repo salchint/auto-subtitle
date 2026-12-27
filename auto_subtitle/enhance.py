@@ -1,7 +1,7 @@
 """Enhance the video: smooth skin, even out the volume and reduce background noise.
 
-Run as `python -m auto_subtitle.enhance VIDEO DENOISE NORMALISE [END]` (0 or 1
-each; END in seconds if the video is cut), it prints the ffmpeg audio filters as
+Run as `python -m auto_subtitle.enhance VIDEO DENOISE NORMALISE [END [START]]`
+(0 or 1 each; END and START in seconds where the video is cut), it prints the ffmpeg audio filters as
 JSON; the window does this in the background, as measuring takes a moment.
 """
 import json
@@ -42,13 +42,13 @@ def smooth_skin(video, level: str):
 
 
 def audio_filters(path: str, denoise: bool, normalise: bool, loudness: float = LOUDNESS,
-                  end: float = None) -> list:
+                  end: float = None, start: float = 0) -> list:
     """The audio filters as (name, arguments) for the chosen enhancements; the
-    loudness is measured up to `end`, where the video is cut."""
+    loudness is measured from `start` to `end`, where the video is cut."""
     filters = [("afftdn", dict(DENOISE))] if denoise else []
     if not normalise:
         return filters
-    measured = measure(path, filters, end)
+    measured = measure(path, filters, end, start)
     if not measured:  # silence
         return filters
     normalising = [
@@ -65,20 +65,22 @@ def audio_filters(path: str, denoise: bool, normalise: bool, loudness: float = L
     if float(measured["input_tp"]) + loudness - float(measured["input_i"]) > TRUE_PEAK:
         # Otherwise the peaks would be too high, and loudnorm adjusts the volume
         # as it goes, which ends up below the target; measure that and make up for it.
-        result = measure(path, filters + normalising, end)
+        result = measure(path, filters + normalising, end, start)
         if result:
             normalising[0][1]["offset"] = round(
                 float(measured["target_offset"]) + loudness - float(result["input_i"]), 2)
     return filters + normalising
 
 
-def measure(path: str, filters: list = (), end: float = None):
-    """loudnorm's measurement of the sound after the given filters, up to `end`,
-    or None for silence."""
+def measure(path: str, filters: list = (), end: float = None, start: float = 0):
+    """loudnorm's measurement of the sound after the given filters, from `start`
+    to `end`, or None for silence."""
     chain = audio_filter_text([*filters, ("loudnorm", {"I": LOUDNESS, "TP": TRUE_PEAK,
                                                        "print_format": "json"})])
-    result = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vn", "-sn", "-dn",
-                             *(["-t", f"{end:.3f}"] if end else []),
+    result = subprocess.run(["ffmpeg", "-hide_banner", "-nostats",
+                             *(["-ss", f"{start:.3f}"] if start else []),
+                             "-i", path, "-vn", "-sn", "-dn",
+                             *(["-t", f"{end - start:.3f}"] if end else []),
                              "-af", chain, "-f", "null", "-"], capture_output=True)
     found = re.findall(r"\{[^{}]*\}", result.stderr.decode("utf-8", "replace"))
     if result.returncode != 0 or not found:
@@ -104,4 +106,5 @@ def sample_rate(path: str) -> int:
 if __name__ == "__main__":
     video, denoise, normalise = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
     end = float(sys.argv[4]) if len(sys.argv) > 4 else None
-    print(json.dumps(audio_filters(video, denoise, normalise, end=end)))
+    start = float(sys.argv[5]) if len(sys.argv) > 5 else 0
+    print(json.dumps(audio_filters(video, denoise, normalise, end=end, start=start)))
