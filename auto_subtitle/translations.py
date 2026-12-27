@@ -25,6 +25,11 @@ TEXTS = {"de": {
         "Ein Video hierher ziehen<br><br>oder klicken, um eines auszuwählen",
     "Click to choose another one": "Klicken, um ein anderes auszuwählen",
     "Add another video": "Weiteres Video anhängen",
+    "Start:": "Anfang:",
+    "End:": "Ende:",
+    "Seconds left out at the start of this video": "So viele Sekunden am Anfang dieses Videos weglassen",
+    "Seconds left out at the end of this video": "So viele Sekunden am Ende dieses Videos weglassen",
+    "{length} of {total}": "{length} von {total}",
     "Move to the front": "Weiter nach vorne",
     "Move to the back": "Weiter nach hinten",
     "Remove": "Entfernen",
@@ -141,14 +146,8 @@ TEXTS = {"de": {
     "Saving takes longer.":
         "Macht Haut und feine Fältchen weicher; Haare, Augen und Hintergrund bleiben scharf. "
         "Das Speichern dauert länger.",
-    "Cut off the start:": "Anfang abschneiden:",
     "Nothing would be left of the video. Please cut off less.":
         "Vom Video bliebe nichts übrig. Bitte schneide weniger ab.",
-    "Leaves out the first seconds, for example where a hand starts the recording.":
-        "Lässt die ersten Sekunden weg, zum Beispiel, wo eine Hand die Aufnahme startet.",
-    "Cut off the end:": "Ende abschneiden:",
-    "Leaves out the last seconds, for example where a hand reaches for the phone.":
-        "Lässt die letzten Sekunden weg, zum Beispiel, wo eine Hand zum Handy greift.",
     "Fade out at the end:": "Am Ende ausblenden:",
     "Picture and sound fade out to black and silence.":
         "Bild und Ton werden zu Schwarz und Stille ausgeblendet.",

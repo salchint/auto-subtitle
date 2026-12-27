@@ -152,28 +152,51 @@ class DropArea(QPushButton):
         self.label.setText(tr("Drop it here") if on else self.text)
 
 
+TRIM_SLIDER = 5.0  # seconds the trim sliders cover; the number goes further
+SHORTEST = 0.5     # seconds that remain of a trimmed video at least
+
+
 class ClipTile(QPushButton):
-    """One chosen video with its picture, name and length. Clicking it chooses
-    another video in its place; the small buttons move it or remove it."""
+    """One chosen video with its picture, name and length, and how much is cut
+    off at its start and end. Clicking it chooses another video in its place;
+    the small buttons move it or remove it."""
+    trimmed = Signal(str, float)  # "cut_start" or "cut_end", seconds
 
     def __init__(self, clip, first, last):
         super().__init__()
-        self.setFixedWidth(250)
-        self.setMinimumHeight(190)
+        self.clip = clip
+        self.setFixedWidth(270)
+        self.setMinimumHeight(250)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self.setToolTip(clip["path"])
         self.picture = Preview()
         self.picture.setMinimumSize(1, 1)
         if clip["picture"]:
             self.picture.show_picture(clip["picture"])
-        name = os.path.basename(clip["path"])
-        if len(name) > 34:
-            name = f"{name[:20]}…{name[-12:]}"
-        label = QLabel(f"<b>{html.escape(name)}</b> &nbsp;({clock(clip['duration'])})<br><small>"
-                       + tr("Click to choose another one") + "</small>",
-                       alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-        for widget in (self.picture, label):  # clicks are for the tile
+        self.label = QLabel(alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        for widget in (self.picture, self.label):  # clicks are for the tile
             widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        trims = QGridLayout()
+        trims.setColumnStretch(1, 1)
+        self.sliders, self.numbers = {}, {}
+        for row, (which, text, tip) in enumerate((
+                ("cut_start", "Start:", "Seconds left out at the start of this video"),
+                ("cut_end", "End:", "Seconds left out at the end of this video"))):
+            label = QLabel(tr(text))
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            slider = QSlider(Qt.Orientation.Horizontal, toolTip=tr(tip))
+            slider.setRange(0, round(min(TRIM_SLIDER, clip["duration"] - SHORTEST) * 10))
+            # the end is cut off from the right, as on a time line
+            slider.setInvertedAppearance(which == "cut_end")
+            number = QDoubleSpinBox(decimals=1, singleStep=0.1, suffix=" s", toolTip=tr(tip),
+                                    locale=QLocale(interface_language()))
+            number.setKeyboardTracking(False)
+            slider.valueChanged.connect(lambda value, which=which: self._set(which, value / 10))
+            number.valueChanged.connect(lambda value, which=which: self._set(which, value))
+            trims.addWidget(label, row, 0)
+            trims.addWidget(slider, row, 1)
+            trims.addWidget(number, row, 2)
+            self.sliders[which], self.numbers[which] = slider, number
         buttons = QHBoxLayout()
         self.earlier, self.remove, self.later = (
             QToolButton(text=text, toolTip=tr(tip), autoRaise=True)
@@ -190,9 +213,40 @@ class ClipTile(QPushButton):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 6)
         layout.addWidget(self.picture, 1)
-        layout.addWidget(label)
+        layout.addWidget(self.label)
+        layout.addLayout(trims)
         layout.addLayout(buttons)
+        self.show_trims()
         self.highlight(False)
+
+    def show_trims(self):
+        """Show the clip's trims, and its length after them."""
+        clip = self.clip
+        for which, other in (("cut_start", "cut_end"), ("cut_end", "cut_start")):
+            for widget in (self.sliders[which], self.numbers[which]):
+                widget.blockSignals(True)
+            # together they leave at least a little of the video
+            self.numbers[which].setMaximum(max(clip["duration"] - SHORTEST - clip[other], 0))
+            self.numbers[which].setValue(clip[which])
+            self.sliders[which].setValue(round(clip[which] * 10))
+            for widget in (self.sliders[which], self.numbers[which]):
+                widget.blockSignals(False)
+        name = os.path.basename(clip["path"])
+        if len(name) > 34:
+            name = f"{name[:20]}…{name[-12:]}"
+        left = clip["duration"] - clip["cut_start"] - clip["cut_end"]
+        length = (tr("{length} of {total}").format(length=clock(left), total=clock(clip["duration"]))
+                  if clip["cut_start"] or clip["cut_end"] else clock(clip["duration"]))
+        self.label.setText(f"<b>{html.escape(name)}</b> &nbsp;({length})<br><small>"
+                           + tr("Click to choose another one") + "</small>")
+
+    def _set(self, which, seconds):
+        other = "cut_end" if which == "cut_start" else "cut_start"
+        seconds = round(min(max(seconds, 0), self.clip["duration"] - SHORTEST - self.clip[other]), 1)
+        if seconds != self.clip[which]:
+            self.trimmed.emit(which, seconds)  # the window decides, and shows it
+        else:
+            self.show_trims()
 
     def highlight(self, on):
         drop_look(self, "drop" if on else "chosen", "palette(highlight)" if on else "#23793c")
@@ -282,6 +336,10 @@ class Window(QWidget):
         self.duration = 0
         self.job = None          # joining, recognition or saving
         self.still_jobs = {}     # pictures of the chosen videos, by path
+        self.frame_job = None    # the picture where a trimmed video starts or ends
+        self.frame_wanted = None  # (path, seconds) of the picture to show next
+        self.frame_timer = QTimer(self, singleShot=True, interval=120)
+        self.frame_timer.timeout.connect(self._render_frame)
         self.closed = False
         self.preview_job = None
         self.sound_job = None
@@ -677,11 +735,9 @@ class Window(QWidget):
         skin.addWidget(self.skin_level)
         skin.addStretch()
 
-        # the start and end of the clip: cut off, and fade out
+        # the end of the clip: fade out (cutting off is done on the first page, for each video)
         rows = []
-        for name, label, default, lowest, highest in (("cut_start", "Cut off the start:", 1.0, 0.1, 60),
-                                                      ("cut", "Cut off the end:", 1.0, 0.1, 60),
-                                                      ("fade", "Fade out at the end:", 1.0, 0.2, 10)):
+        for name, label, default, lowest, highest in (("fade", "Fade out at the end:", 1.0, 0.2, 10),):
             box = QCheckBox(tr(label))
             box.setChecked(stored(f"enhance_{name}", False, type=bool))
             seconds = QDoubleSpinBox(decimals=1, singleStep=0.1, minimum=lowest, maximum=highest,
@@ -694,8 +750,6 @@ class Window(QWidget):
                 lambda value, name=name: self.settings.setValue(f"enhance_{name}_seconds", value))
             for signal in (box.toggled, seconds.valueChanged):
                 signal.connect(lambda _: self._stop_sound())  # the measured sound may change
-                if name == "cut_start":  # the title preview shows the new start
-                    signal.connect(lambda _: self.preview_timer.start())
             row = QHBoxLayout()
             row.addWidget(box)
             row.addWidget(seconds)
@@ -733,12 +787,6 @@ class Window(QWidget):
             "Softens skin and fine wrinkles; hair, eyes and the background stay sharp. "
             "Saving takes longer.")))
         layout.addLayout(rows[0])
-        layout.addWidget(explanation(tr(
-            "Leaves out the first seconds, for example where a hand starts the recording.")))
-        layout.addLayout(rows[1])
-        layout.addWidget(explanation(tr(
-            "Leaves out the last seconds, for example where a hand reaches for the phone.")))
-        layout.addLayout(rows[2])
         layout.addWidget(explanation(tr("Picture and sound fade out to black and silence.")))
         layout.addWidget(self.normalise)
         layout.addWidget(explanation(tr(
@@ -755,12 +803,19 @@ class Window(QWidget):
         return panel
 
     def _start(self):
-        """Where the saved video starts in the original, in seconds."""
-        return self.cut_start_seconds.value() if self.cut_start.isChecked() else 0
+        """Where the saved video starts in the video worked on, in seconds: the
+        start of the first video is cut off when saving, as is the end of the last."""
+        return self.clips[0]["cut_start"] if self.clips else 0
 
     def _end(self):
-        """Where the saved video ends in the original, in seconds."""
-        return self.duration - self.cut_seconds.value() if self.cut.isChecked() else self.duration
+        """Where the saved video ends in the video worked on, in seconds."""
+        return self.duration - (self.clips[-1]["cut_end"] if self.clips else 0)
+
+    def _parts(self):
+        """The videos as joined: path, and what is cut off between them."""
+        last = len(self.clips) - 1
+        return [(clip["path"], clip["cut_start"] if i > 0 else 0, clip["cut_end"] if i < last else 0)
+                for i, clip in enumerate(self.clips)]
 
     def _length(self):
         """How long the saved video is, in seconds."""
@@ -1041,7 +1096,9 @@ class Window(QWidget):
             return None
         known = next((clip for clip in self.clips if clip["path"] == path), None)
         return {"path": path, "duration": seconds, "audio": "audio" in kinds,
-                "picture": known["picture"] if known else None}
+                "picture": known["picture"] if known else None,
+                "cut_start": known["cut_start"] if known else 0,
+                "cut_end": known["cut_end"] if known else 0}
 
     def add_videos(self, paths, at=None, replace_all=False):
         """Add videos at the end, or with `at`, in place of the video there."""
@@ -1070,17 +1127,12 @@ class Window(QWidget):
         """Show these videos as chosen; False if the user keeps the previous ones."""
         paths = [clip["path"] for clip in clips]
         if paths != [clip["path"] for clip in self.clips]:
-            if self.cues and paths != self.prepared:  # the text belongs to the previous videos
-                if not self._may_discard():
-                    return False
-                self.original, self.cues, self.unsaved = [], [], False
-                self._show_step(1)
+            previous, self.clips = self.clips, clips
+            if not self._text_still_fits():
+                self.clips = previous
+                return False
             self.title_ready = False  # the title starts afresh, from the first video's name
         self.clips = clips
-        if not self.cues:
-            self.duration = sum(clip["duration"] for clip in clips)
-        for spin in (self.cut_seconds, self.cut_start_seconds):  # at least a second remains
-            spin.setMaximum(max(self.duration - 1, 0.1))
         self._show_clips()
         for clip in clips:
             if not clip["picture"] and clip["path"] not in self.still_jobs:
@@ -1091,6 +1143,48 @@ class Window(QWidget):
                 self.still_jobs[clip["path"]] = job
         self.start.setEnabled(bool(clips))
         return True
+
+    def _text_still_fits(self):
+        """Whether the recognised text belongs to the videos as now chosen; if
+        not, it is discarded, unless the user keeps the corrections. False then."""
+        if not self.cues or self._parts() == self.prepared:
+            return True
+        if not self._may_discard():
+            return False
+        self.original, self.cues, self.unsaved = [], [], False
+        self._show_step(1)
+        return True
+
+    def _trim(self, index, which, seconds):
+        """Cut off this much at the start or end of a video."""
+        clip = self.clips[index]
+        previous, clip[which] = clip[which], seconds
+        if not self._text_still_fits():
+            clip[which] = previous
+        tile = self.tiles[index]
+        tile.show_trims()
+        self._show_total()
+        if clip[which] != previous:
+            # the picture where the video now starts or ends
+            at = clip["cut_start"] if which == "cut_start" else clip["duration"] - clip["cut_end"] - 0.1
+            self.frame_wanted = (clip["path"], max(at, 0))
+            self.frame_timer.start()
+
+    def _render_frame(self):
+        if self.frame_job:  # still busy with the previous one
+            return self.frame_timer.start()
+        path, seconds = self.frame_wanted
+        self.frame_job = Job(self, preview(path, seconds, height=480).compile() + ["-loglevel", "error"])
+        self.frame_job.done.connect(lambda ok, png, _: self._frame_ready(path, ok, png))
+
+    def _frame_ready(self, path, ok, png):
+        self.frame_job = None
+        self._still_ready(path, ok, png)
+
+    def _show_total(self):
+        left = sum(clip["duration"] - clip["cut_start"] - clip["cut_end"] for clip in self.clips)
+        self.total.setText(tr("{count} videos, together {length}").format(
+            count=len(self.clips), length=clock(left)) if len(self.clips) > 1 else "")
 
     def _show_clips(self):
         while self.tile_row.count():
@@ -1105,12 +1199,12 @@ class Window(QWidget):
             tile.earlier.clicked.connect(lambda _, index=index: self._move_clip(index, -1))
             tile.later.clicked.connect(lambda _, index=index: self._move_clip(index, 1))
             tile.remove.clicked.connect(lambda _, index=index: self._remove_clip(index))
+            tile.trimmed.connect(lambda which, seconds, index=index: self._trim(index, which, seconds))
             self.tiles.append(tile)
             self.tile_row.addWidget(tile)
         self.tile_row.addWidget(self.add_tile)
         self.tile_row.addStretch()
-        self.total.setText(tr("{count} videos, together {length}").format(
-            count=len(self.clips), length=clock(self.duration)) if len(self.clips) > 1 else "")
+        self._show_total()
         self.choice.setCurrentIndex(1 if self.clips else 0)
 
     def _still_ready(self, path, ok, png):
@@ -1135,32 +1229,32 @@ class Window(QWidget):
                                  if len(self.clips) == 1 else
                                  tr("These videos have no sound, so there is nothing to write down."))
         self._save_start_settings()
-        paths = [clip["path"] for clip in self.clips]
-        if self.video and paths == self.prepared:
+        parts = self._parts()
+        if self.video and parts == self.prepared:
             return self._recognise_speech()
         self.audio = {}  # measured for another video
-        if len(paths) == 1:
-            self.video, self.prepared, self.duration = paths[0], paths, self.clips[0]["duration"]
+        if len(parts) == 1:
+            self.video, self.prepared, self.duration = parts[0][0], parts, self.clips[0]["duration"]
             return self._recognise_speech()
         self.video = None
         self._show_busy(tr("Joining the videos…"), 0)
         try:
-            command, joined = join_command(paths, self.files.name)
+            command, joined = join_command(parts, self.files.name)
         except (ffmpeg.Error, OSError, StopIteration) as error:
             self._show_step(1)
             return self._problem(tr("The videos could not be joined. Is there enough free space?"),
                                  str(error))
-        total = sum(clip["duration"] for clip in self.clips)
+        total = sum(clip["duration"] - start - end for clip, (_, start, end) in zip(self.clips, parts))
         self.job = Job(self, command, by_line=True)
         self.job.line.connect(lambda line: self._joining_message(line, total))
-        self.job.done.connect(lambda ok, _, errors: self._joined(ok, errors, paths, joined))
+        self.job.done.connect(lambda ok, _, errors: self._joined(ok, errors, parts, joined))
 
     def _joining_message(self, line, total):
         key, _, value = line.partition("=")
         if key == "out_time_us" and value.isdigit():
             self._show_busy(tr("Joining the videos…"), min(int(value) / 1e6 / total, 1))
 
-    def _joined(self, ok, errors, paths, joined):
+    def _joined(self, ok, errors, parts, joined):
         self.job = None
         if ok:
             try:
@@ -1171,9 +1265,7 @@ class Window(QWidget):
             self._show_step(1)
             return self._problem(tr("The videos could not be joined. Is there enough free space?"),
                                  errors)
-        self.video, self.prepared = joined, paths
-        for spin in (self.cut_seconds, self.cut_start_seconds):
-            spin.setMaximum(max(self.duration - 1, 0.1))
+        self.video, self.prepared = joined, parts
         self._recognise_speech()
 
     def _recognise_speech(self):
@@ -1460,7 +1552,7 @@ class Window(QWidget):
                                                           self._start()),
                          self.unfinished, preset="veryfast",
                          audio_filters=audio_filters, skin=self._skin(),
-                         end=self._end() if self.cut.isChecked() else None,
+                         end=self._end() if self.clips[-1]["cut_end"] else None,
                          fade=self._fade(), start=self._start()).compile(overwrite_output=True)
         self._show_busy(tr("Saving the video…"), 0)
         self.job = Job(self, command + ["-loglevel", "error", "-progress", "pipe:1"], by_line=True)
@@ -1508,7 +1600,8 @@ class Window(QWidget):
         self._stop_sound()
         self.closed = True  # its files are about to be deleted
         self.preview_timer.stop()
-        for job in (self.preview_job, *self.still_jobs.values()):
+        self.frame_timer.stop()
+        for job in (self.preview_job, self.frame_job, *self.still_jobs.values()):
             if job:
                 job.cancel()
         self.files.cleanup()

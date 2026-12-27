@@ -3,7 +3,11 @@
 Videos that match in every way (as clips filmed one after the other with the
 same phone usually do) are joined in a moment without changing them. Others are
 converted to the size, frame rate and sound of the first video, with black bars
-where the shape differs; that takes a while.
+where the shape differs; that takes a while. So do videos that are shortened,
+as copying could only cut at the next key frame.
+
+Each video is given as its path, or as (path, seconds cut off at the start,
+seconds cut off at the end).
 """
 import os
 import subprocess
@@ -61,12 +65,18 @@ def frame_rate(stream: dict) -> Fraction:
     return FALLBACK_FPS
 
 
-def join_command(paths: list, folder: str):
+def _parts(videos: list) -> list:
+    return [(video, 0, 0) if isinstance(video, str) else tuple(video) for video in videos]
+
+
+def join_command(videos: list, folder: str):
     """The ffmpeg command that joins the videos (not yet run), and the file it
     writes into `folder`. It reports its progress on stdout (-progress)."""
     common = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
               "-progress", "pipe:1"]
-    if can_copy(paths):
+    parts = _parts(videos)
+    paths = [path for path, _, _ in parts]
+    if not any(start or end for _, start, end in parts) and can_copy(paths):
         out_path = os.path.join(folder, "joined.mp4")
         listing = os.path.join(folder, "joined.txt")
         with open(listing, "w", encoding="utf-8") as file:
@@ -84,32 +94,34 @@ def join_command(paths: list, folder: str):
     out_path = os.path.join(folder, "joined.mkv")
     width, height = video_size(paths[0])  # as shown, i.e. turned upright
     fps = frame_rate(_streams(paths[0])[1])
-    inputs, parts = [], []
-    for i, path in enumerate(paths):
+    inputs, chain = [], []
+    for i, (path, start, end) in enumerate(parts):
         info, _, audio = _streams(path)
+        seconds = float(info["format"]["duration"]) - start - end
+        if start or end:  # seeking exactly, as the video is converted
+            inputs += ["-ss", f"{start:.3f}", "-t", f"{seconds:.3f}"]
         inputs += ["-i", path]
-        parts.append(
+        chain.append(
             f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}]")
         if audio:
-            parts.append(f"[{i}:a:0]aresample={SAMPLE_RATE},"
+            chain.append(f"[{i}:a:0]aresample={SAMPLE_RATE},"
                          f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
         else:  # silence for as long as the picture lasts
-            seconds = float(info["format"]["duration"])
-            parts.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={seconds:.3f},"
+            chain.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={seconds:.3f},"
                          f"aformat=sample_fmts=fltp[a{i}]")
     joined = "".join(f"[v{i}][a{i}]" for i in range(len(paths)))
-    parts.append(f"{joined}concat=n={len(paths)}:v=1:a=1[v][a]")
+    chain.append(f"{joined}concat=n={len(paths)}:v=1:a=1[v][a]")
     # nearly lossless, as the video is encoded once more when it is saved
     return common + inputs + [
-        "-filter_complex", ";".join(parts), "-map", "[v]", "-map", "[a]",
+        "-filter_complex", ";".join(chain), "-map", "[v]", "-map", "[a]",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
         "-c:a", "pcm_s16le", out_path], out_path
 
 
-def join(paths: list, folder: str) -> str:
+def join(videos: list, folder: str) -> str:
     """Join the videos into a file in `folder`, and return its path."""
-    command, out_path = join_command(paths, folder)
+    command, out_path = join_command(videos, folder)
     result = subprocess.run(command, capture_output=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.decode("utf-8", "replace")[-2000:])

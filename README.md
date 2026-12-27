@@ -58,7 +58,7 @@ sudo apt install libxcb-cursor0  # on Ubuntu and its variants
 auto_subtitle_gui
 ```
 
-It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance picture and sound. Several videos can be chosen in the first step; they are joined one after the other. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
+It leads through five steps: choose a video, check and correct the text, pick a look, add a title, and enhance picture and sound. Several videos can be chosen in the first step; they are joined one after the other, and each can be shortened at its start and end, for example where a hand reaches for the phone. The preview shows exactly how the subtitles will appear in your video. The interface is available in English and German; it follows the language of the system and can be switched at the top right.
 
 ### Installation package for Ubuntu
 
