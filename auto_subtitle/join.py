@@ -69,14 +69,17 @@ def _parts(videos: list) -> list:
     return [(video, 0, 0) if isinstance(video, str) else tuple(video) for video in videos]
 
 
-def join_command(videos: list, folder: str):
+def join_command(videos: list, folder: str, crossfades: list = None):
     """The ffmpeg command that joins the videos (not yet run), and the file it
-    writes into `folder`. It reports its progress on stdout (-progress)."""
+    writes into `folder`. `crossfades` gives for each joint the seconds during
+    which picture and sound of the two videos blend; 0 is a hard cut. The
+    command reports its progress on stdout (-progress)."""
     common = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
               "-progress", "pipe:1"]
     parts = _parts(videos)
     paths = [path for path, _, _ in parts]
-    if not any(start or end for _, start, end in parts) and can_copy(paths):
+    crossfades = list(crossfades or []) + [0] * (len(parts) - 1 - len(crossfades or []))
+    if not any(start or end for _, start, end in parts) and not any(crossfades) and can_copy(paths):
         out_path = os.path.join(folder, "joined.mp4")
         listing = os.path.join(folder, "joined.txt")
         with open(listing, "w", encoding="utf-8") as file:
@@ -101,27 +104,39 @@ def join_command(videos: list, folder: str):
         if start or end:  # seeking exactly, as the video is converted
             inputs += ["-ss", f"{start:.3f}", "-t", f"{seconds:.3f}"]
         inputs += ["-i", path]
+        # picture and sound exactly as long as the video, so that they stay together
         chain.append(
             f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}]")
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS-STARTPTS,fps={fps},"
+            f"format=yuv420p,tpad=stop_mode=clone:stop_duration=1,trim=duration={seconds:.3f}[v{i}]")
         if audio:
             chain.append(f"[{i}:a:0]aresample={SAMPLE_RATE},"
-                         f"aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}]")
+                         f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad,"
+                         f"atrim=duration={seconds:.3f},asetpts=PTS-STARTPTS[a{i}]")
         else:  # silence for as long as the picture lasts
             chain.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=duration={seconds:.3f},"
                          f"aformat=sample_fmts=fltp[a{i}]")
-    joined = "".join(f"[v{i}][a{i}]" for i in range(len(paths)))
-    chain.append(f"{joined}concat=n={len(paths)}:v=1:a=1[v][a]")
+        if i == 0:
+            video_so_far, audio_so_far, length = "[v0]", "[a0]", seconds
+            continue
+        fade = crossfades[i - 1]
+        if fade:
+            chain.append(f"{video_so_far}[v{i}]xfade=transition=fade:duration={fade:.3f}:"
+                         f"offset={length - fade:.3f}[vj{i}]")
+            chain.append(f"{audio_so_far}[a{i}]acrossfade=duration={fade:.3f}[aj{i}]")
+        else:
+            chain.append(f"{video_so_far}{audio_so_far}[v{i}][a{i}]concat=n=2:v=1:a=1[vj{i}][aj{i}]")
+        video_so_far, audio_so_far, length = f"[vj{i}]", f"[aj{i}]", length + seconds - fade
     # nearly lossless, as the video is encoded once more when it is saved
     return common + inputs + [
-        "-filter_complex", ";".join(chain), "-map", "[v]", "-map", "[a]",
+        "-filter_complex", ";".join(chain), "-map", video_so_far, "-map", audio_so_far,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
         "-c:a", "pcm_s16le", out_path], out_path
 
 
-def join(videos: list, folder: str) -> str:
+def join(videos: list, folder: str, crossfades: list = None) -> str:
     """Join the videos into a file in `folder`, and return its path."""
-    command, out_path = join_command(videos, folder)
+    command, out_path = join_command(videos, folder, crossfades)
     result = subprocess.run(command, capture_output=True)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.decode("utf-8", "replace")[-2000:])

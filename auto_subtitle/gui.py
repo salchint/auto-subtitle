@@ -252,6 +252,49 @@ class ClipTile(QPushButton):
         drop_look(self, "drop" if on else "chosen", "palette(highlight)" if on else "#23793c")
 
 
+CROSSFADE_MOST = 2.0  # seconds
+
+
+def clip_length(clip):
+    """Seconds of the video that remain after its trims."""
+    return clip["duration"] - clip["cut_start"] - clip["cut_end"]
+
+
+class Joint(QWidget):
+    """Between two videos: how long they cross-fade, from a hard cut up to 2 seconds."""
+    changed = Signal(float)
+
+    def __init__(self, seconds, longest):
+        super().__init__()
+        tip = tr("Crossfade: picture and sound of the two videos blend into each other")
+        self.setToolTip(tip)
+        self.setFixedWidth(56)
+        symbol = QLabel("⋈", alignment=Qt.AlignmentFlag.AlignCenter)
+        symbol.setStyleSheet("font-size: 18pt;")
+        self.slider = QSlider(Qt.Orientation.Vertical, toolTip=tip)
+        self.slider.setRange(0, max(round(longest * 10), 1))
+        self.slider.setEnabled(longest >= 0.1)
+        self.slider.setValue(round(seconds * 10))
+        self.value = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.slider.valueChanged.connect(lambda value: self._changed(value / 10))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 18, 0, 18)
+        layout.addWidget(symbol)
+        layout.addWidget(self.slider, 1, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.value)
+        self.show_value(seconds)
+
+    def show_value(self, seconds):
+        self.slider.blockSignals(True)
+        self.slider.setValue(round(seconds * 10))
+        self.slider.blockSignals(False)
+        self.value.setText(QLocale(interface_language()).toString(seconds, "f", 1) + "\u00a0s"
+                           if seconds else tr("Cut"))
+
+    def _changed(self, seconds):
+        self.changed.emit(round(seconds, 1))
+
+
 class AddTile(QPushButton):
     """The place for one more video, after the others."""
 
@@ -332,7 +375,8 @@ class Window(QWidget):
         self.files = tempfile.TemporaryDirectory(prefix="auto_subtitle_")
         self.clips = []          # the chosen videos: path, duration, audio, picture
         self.video = None        # the video worked on: the chosen one, or all joined
-        self.prepared = None     # the paths of the videos self.video was made from
+        self.prepared = None     # how self.video was made: see _plan
+        self.crossfades = []     # seconds between each two videos; 0 is a hard cut
         self.duration = 0
         self.job = None          # joining, recognition or saving
         self.still_jobs = {}     # pictures of the chosen videos, by path
@@ -413,6 +457,7 @@ class Window(QWidget):
         window.task.setCurrentIndex(self.task.currentIndex())
         window.more.setChecked(self.more.isChecked())
         if self.clips:
+            window.crossfades = list(self.crossfades)
             window._set_clips(self.clips)
         if self.cues:
             if self.video and os.path.dirname(self.video) == self.files.name:
@@ -811,6 +856,10 @@ class Window(QWidget):
         """Where the saved video ends in the video worked on, in seconds."""
         return self.duration - (self.clips[-1]["cut_end"] if self.clips else 0)
 
+    def _plan(self):
+        """How the video worked on is made from the chosen ones."""
+        return tuple(self._parts()), tuple(self.crossfades)
+
     def _parts(self):
         """The videos as joined: path, and what is cut off between them."""
         last = len(self.clips) - 1
@@ -1126,13 +1175,17 @@ class Window(QWidget):
     def _set_clips(self, clips):
         """Show these videos as chosen; False if the user keeps the previous ones."""
         paths = [clip["path"] for clip in clips]
+        last = float(self.settings.value("crossfade", 0))  # new joints are like the last one set
         if paths != [clip["path"] for clip in self.clips]:
-            previous, self.clips = self.clips, clips
+            previous, self.clips = (self.clips, self.crossfades), clips
+            self.crossfades = (self.crossfades + [last] * len(clips))[:max(len(clips) - 1, 0)]
             if not self._text_still_fits():
-                self.clips = previous
+                self.clips, self.crossfades = previous
                 return False
             self.title_ready = False  # the title starts afresh, from the first video's name
         self.clips = clips
+        self.crossfades = (self.crossfades + [last] * len(clips))[:max(len(clips) - 1, 0)]
+        self._limit_crossfades()
         self._show_clips()
         for clip in clips:
             if not clip["picture"] and clip["path"] not in self.still_jobs:
@@ -1147,7 +1200,7 @@ class Window(QWidget):
     def _text_still_fits(self):
         """Whether the recognised text belongs to the videos as now chosen; if
         not, it is discarded, unless the user keeps the corrections. False then."""
-        if not self.cues or self._parts() == self.prepared:
+        if not self.cues or self._plan() == self.prepared:
             return True
         if not self._may_discard():
             return False
@@ -1155,16 +1208,41 @@ class Window(QWidget):
         self._show_step(1)
         return True
 
+    def _limit_crossfades(self):
+        """No crossfade longer than half of either video."""
+        self.crossfades = [min(seconds, self._longest_crossfade(i))
+                           for i, seconds in enumerate(self.crossfades)]
+
+    def _longest_crossfade(self, joint):
+        before, after = self.clips[joint], self.clips[joint + 1]
+        return max(min(CROSSFADE_MOST, clip_length(before) / 2, clip_length(after) / 2) // 0.1 / 10, 0)
+
+    def _crossfade(self, joint, seconds):
+        previous = self.crossfades[joint]
+        self.crossfades[joint] = seconds
+        if self._text_still_fits():
+            self.settings.setValue("crossfade", seconds)
+        else:
+            self.crossfades[joint] = previous
+        self.joints[joint].show_value(self.crossfades[joint])
+        self._show_total()
+
     def _trim(self, index, which, seconds):
         """Cut off this much at the start or end of a video."""
         clip = self.clips[index]
-        previous, clip[which] = clip[which], seconds
+        previous = clip[which], list(self.crossfades)
+        clip[which] = seconds
+        self._limit_crossfades()  # a shorter video allows only a shorter crossfade
         if not self._text_still_fits():
-            clip[which] = previous
+            clip[which], self.crossfades = previous
         tile = self.tiles[index]
         tile.show_trims()
+        if self.crossfades != previous[1] or clip[which] != previous[0]:
+            for joint in (index - 1, index):
+                if 0 <= joint < len(self.joints):
+                    self._replace_joint(joint)
         self._show_total()
-        if clip[which] != previous:
+        if clip[which] != previous[0]:
             # the picture where the video now starts or ends
             at = clip["cut_start"] if which == "cut_start" else clip["duration"] - clip["cut_end"] - 0.1
             self.frame_wanted = (clip["path"], max(at, 0))
@@ -1182,18 +1260,35 @@ class Window(QWidget):
         self._still_ready(path, ok, png)
 
     def _show_total(self):
-        left = sum(clip["duration"] - clip["cut_start"] - clip["cut_end"] for clip in self.clips)
+        left = sum(map(clip_length, self.clips)) - sum(self.crossfades)
         self.total.setText(tr("{count} videos, together {length}").format(
             count=len(self.clips), length=clock(left)) if len(self.clips) > 1 else "")
+
+    def _new_joint(self, joint):
+        widget = Joint(self.crossfades[joint], self._longest_crossfade(joint))
+        widget.changed.connect(lambda seconds: self._crossfade(joint, seconds))
+        return widget
+
+    def _replace_joint(self, joint):
+        """A new slider between two videos, as its range has changed."""
+        widget = self._new_joint(joint)
+        self.tile_row.replaceWidget(self.joints[joint], widget)
+        self.joints[joint].hide()
+        self.joints[joint].deleteLater()
+        self.joints[joint] = widget
 
     def _show_clips(self):
         while self.tile_row.count():
             item = self.tile_row.takeAt(0)
             if item.widget() and item.widget() is not self.add_tile:
+                item.widget().hide()  # at once, not only when it is deleted
                 item.widget().deleteLater()
-        self.tiles = []
+        self.tiles, self.joints = [], []
         self.tile_row.addStretch()
         for index, clip in enumerate(self.clips):
+            if index:
+                self.joints.append(self._new_joint(index - 1))
+                self.tile_row.addWidget(self.joints[-1])
             tile = ClipTile(clip, index == 0, index == len(self.clips) - 1)
             tile.clicked.connect(lambda _, index=index: self._browse(index))
             tile.earlier.clicked.connect(lambda _, index=index: self._move_clip(index, -1))
@@ -1229,32 +1324,34 @@ class Window(QWidget):
                                  if len(self.clips) == 1 else
                                  tr("These videos have no sound, so there is nothing to write down."))
         self._save_start_settings()
+        plan = self._plan()
         parts = self._parts()
-        if self.video and parts == self.prepared:
+        if self.video and plan == self.prepared:
             return self._recognise_speech()
         self.audio = {}  # measured for another video
         if len(parts) == 1:
-            self.video, self.prepared, self.duration = parts[0][0], parts, self.clips[0]["duration"]
+            self.video, self.prepared, self.duration = parts[0][0], plan, self.clips[0]["duration"]
             return self._recognise_speech()
         self.video = None
         self._show_busy(tr("Joining the videos…"), 0)
         try:
-            command, joined = join_command(parts, self.files.name)
+            command, joined = join_command(parts, self.files.name, self.crossfades)
         except (ffmpeg.Error, OSError, StopIteration) as error:
             self._show_step(1)
             return self._problem(tr("The videos could not be joined. Is there enough free space?"),
                                  str(error))
         total = sum(clip["duration"] - start - end for clip, (_, start, end) in zip(self.clips, parts))
+        total -= sum(self.crossfades)
         self.job = Job(self, command, by_line=True)
         self.job.line.connect(lambda line: self._joining_message(line, total))
-        self.job.done.connect(lambda ok, _, errors: self._joined(ok, errors, parts, joined))
+        self.job.done.connect(lambda ok, _, errors: self._joined(ok, errors, plan, joined))
 
     def _joining_message(self, line, total):
         key, _, value = line.partition("=")
         if key == "out_time_us" and value.isdigit():
             self._show_busy(tr("Joining the videos…"), min(int(value) / 1e6 / total, 1))
 
-    def _joined(self, ok, errors, parts, joined):
+    def _joined(self, ok, errors, plan, joined):
         self.job = None
         if ok:
             try:
@@ -1265,7 +1362,7 @@ class Window(QWidget):
             self._show_step(1)
             return self._problem(tr("The videos could not be joined. Is there enough free space?"),
                                  errors)
-        self.video, self.prepared = joined, parts
+        self.video, self.prepared = joined, plan
         self._recognise_speech()
 
     def _recognise_speech(self):

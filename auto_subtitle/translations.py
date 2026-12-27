@@ -30,6 +30,9 @@ TEXTS = {"de": {
     "Seconds left out at the start of this video": "So viele Sekunden am Anfang dieses Videos weglassen",
     "Seconds left out at the end of this video": "So viele Sekunden am Ende dieses Videos weglassen",
     "{length} of {total}": "{length} von {total}",
+    "Crossfade: picture and sound of the two videos blend into each other":
+        "Überblenden: Bild und Ton der beiden Videos gehen ineinander über",
+    "Cut": "Schnitt",
     "Move to the front": "Weiter nach vorne",
     "Move to the back": "Weiter nach hinten",
     "Remove": "Entfernen",
